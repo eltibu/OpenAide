@@ -7,6 +7,7 @@ library;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/api/server_version.dart';
 import '../../core/auth/session.dart';
 import '../../core/i18n/app_strings.dart';
 import '../../core/theme.dart';
@@ -91,6 +92,25 @@ String timeInStatus(num? since, {DateTime? now}) {
   return 'a few minutes';
 }
 
+/// A chat's priority in its folder (Open WebUI 0.13.5), most urgent first.
+class FolderPriority {
+  const FolderPriority(this.id, this.name, this.color);
+  final String id;
+  final String name;
+  final String color;
+}
+
+const folderPriorities = [
+  FolderPriority('urgent', 'Urgent', 'red'),
+  FolderPriority('high', 'High', 'amber'),
+  FolderPriority('medium', 'Medium', 'blue'),
+  FolderPriority('low', 'Low', 'gray'),
+];
+
+/// The priority called [id], or null for none or one the app doesn't know.
+FolderPriority? folderPriority(String? id) =>
+    folderPriorities.where((p) => p.id == id).firstOrNull;
+
 /// A chat on the folder page.
 class FolderChat {
   FolderChat(this.json);
@@ -100,7 +120,14 @@ class FolderChat {
   String get title => '${json['title'] ?? 'New Chat'}';
   String? get status => json['status'] as String?;
   num? get statusSince => json['status_since'] as num?;
-  bool get canEditStatus => json['can_edit_status'] == true;
+  String? get priority => folderPriority(json['priority'] as String?)?.id;
+
+  /// Whether you may set its status and priority. Open WebUI 0.13.4 says
+  /// so per chat; 0.13.5 lets folder editors set any chat's and others
+  /// only their own (`folder_write` is put in by the page).
+  bool get canEditStatus => json.containsKey('can_edit_status')
+      ? json['can_edit_status'] == true
+      : json['folder_write'] == true || json['readonly'] == false;
   bool get waiting => json['pending_approval'] == true;
   bool get active => json['active'] == true;
   bool get automated =>
@@ -115,10 +142,12 @@ Map<String, String> folderChatQuery({
   required int page,
   String search = '',
   String? status,
+  bool urgentFirst = false,
 }) => {
   'workspace': 'true',
   'page': '$page',
-  'sort_by': 'updated_at',
+  // Open WebUI 0.13.5 sorts by priority, most urgent first.
+  'sort_by': urgentFirst ? 'priority' : 'updated_at',
   'sort_dir': 'desc',
   if (search.trim().isNotEmpty) 'search': search.trim(),
   'status': ?status,
@@ -151,6 +180,7 @@ class _FolderBoardState extends ConsumerState<FolderBoard> {
   bool _canWrite = false;
   String _search = '';
   String? _status;
+  bool _urgentFirst = false;
   int _gen = 0;
 
   @override
@@ -188,17 +218,18 @@ class _FolderBoardState extends ConsumerState<FolderBoard> {
               page: _page + 1,
               search: _search,
               status: _status,
+              urgentFirst: _urgentFirst,
             ),
           );
       if (gen != _gen) return;
       final m = (res as Map).cast<String, dynamic>();
       _page++;
+      _canWrite = m['folder_permission'] == 'write';
       _chats.addAll([
         for (final c in (m['chats'] as List? ?? const []).whereType<Map>())
-          FolderChat(c.cast<String, dynamic>()),
+          FolderChat({...c.cast<String, dynamic>(), 'folder_write': _canWrite}),
       ]);
       _more = m['has_more'] == true;
-      _canWrite = m['folder_permission'] == 'write';
     } catch (_) {
       if (gen == _gen) _more = false;
     }
@@ -222,6 +253,55 @@ class _FolderBoardState extends ConsumerState<FolderBoard> {
     } catch (e) {
       messenger.showSnackBar(SnackBar(content: Text('$e')));
     }
+  }
+
+  Future<void> _setPriority(FolderChat c, String? priority) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await ref
+          .read(clientProvider)
+          .send(
+            'PATCH',
+            '/api/v1/folders/${widget.folderId}/chats/${c.id}/priority',
+            body: {'priority': priority},
+          );
+      setState(() => c.json['priority'] = priority);
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('$e')));
+    }
+  }
+
+  /// Long-press on a chat: its priority (Open WebUI 0.13.5).
+  Future<void> _pickPriority(FolderChat c) async {
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(title: T('Priority')),
+            for (final p in [
+              ...folderPriorities,
+              const FolderPriority('none', 'No priority', 'gray'),
+            ])
+              ListTile(
+                leading: Icon(
+                  p.id == 'none' ? Icons.outlined_flag : Icons.flag,
+                  color: p.id == 'none' ? null : folderColors[p.color],
+                ),
+                title: T(p.name),
+                trailing: (c.priority ?? 'none') == p.id
+                    ? const Icon(Icons.check)
+                    : null,
+                onTap: () => Navigator.pop(ctx, p.id),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (picked == null || !mounted) return;
+    await _setPriority(c, picked == 'none' ? null : picked);
   }
 
   Future<void> _editStatuses(List<FolderStatus> current) async {
@@ -263,6 +343,7 @@ class _FolderBoardState extends ConsumerState<FolderBoard> {
     final byId = {for (final s in statuses) s.id: s};
     final muted = context.nexus.muted;
     final controller = ref.read(chatControllerProvider.notifier);
+    final priorities = isOwui0135(ref.watch(serverConfigProvider).value);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -282,12 +363,25 @@ class _FolderBoardState extends ConsumerState<FolderBoard> {
             },
           ),
         ),
-        if (statuses.isNotEmpty || _canWrite)
+        if (statuses.isNotEmpty || _canWrite || priorities)
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 8),
             child: Row(
               children: [
+                if (priorities)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: FilterChip(
+                      avatar: const Icon(Icons.flag, size: 16),
+                      label: T('Urgent first'),
+                      selected: _urgentFirst,
+                      onSelected: (v) {
+                        _urgentFirst = v;
+                        _reset();
+                      },
+                    ),
+                  ),
                 if (statuses.isNotEmpty) ...[
                   ChoiceChip(
                     label: T('All'),
@@ -343,10 +437,13 @@ class _FolderBoardState extends ConsumerState<FolderBoard> {
                     color: muted,
                   ),
             title: Text(c.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-            subtitle: byId[c.status] == null && !c.readonly
+            subtitle:
+                byId[c.status] == null && !c.readonly && c.priority == null
                 ? null
                 : Text(
                     [
+                      if (folderPriority(c.priority) case final p?)
+                        '⚑ ${tr(p.name)}',
                       if (byId[c.status] != null)
                         '${byId[c.status]!.name} · '
                             '${timeInStatus(c.statusSince)}',
@@ -380,6 +477,9 @@ class _FolderBoardState extends ConsumerState<FolderBoard> {
                     ],
                   ),
             onTap: () => controller.open(c.id),
+            onLongPress: priorities && c.canEditStatus
+                ? () => _pickPriority(c)
+                : null,
           ),
         if (_loading)
           const Padding(

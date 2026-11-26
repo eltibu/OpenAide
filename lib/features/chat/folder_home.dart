@@ -13,6 +13,8 @@ import 'chat_controller.dart';
 import 'emoji.dart';
 import 'folder_board.dart';
 import 'folder_settings.dart';
+import '../notes/notes_api.dart';
+import '../notes/notes_screen.dart' show NoteEditorScreen;
 import '../../core/api/server_version.dart';
 import '../../core/i18n/app_strings.dart';
 
@@ -211,6 +213,8 @@ class _FolderHomeState extends ConsumerState<FolderHome> {
     final controller = ref.read(chatControllerProvider.notifier);
     // Open WebUI 0.13.4: chat statuses, search and the folder's automations.
     final board = isOwui0134(ref.watch(serverConfigProvider).value);
+    // Open WebUI 0.13.5: notes kept in the folder.
+    final notes = isOwui0135(ref.watch(serverConfigProvider).value);
     return ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 480),
       child: Padding(
@@ -263,6 +267,8 @@ class _FolderHomeState extends ConsumerState<FolderHome> {
                     files.isEmpty ? 'Knowledge' : 'Knowledge (${files.length})',
                   ),
                 ),
+                if (notes)
+                  const ButtonSegment(value: 'notes', label: T('Notes')),
                 if (board)
                   const ButtonSegment(
                     value: 'automations',
@@ -280,6 +286,8 @@ class _FolderHomeState extends ConsumerState<FolderHome> {
                 onStatusesChanged: () =>
                     ref.invalidate(folderDetailProvider(f.id)),
               )
+            else if (_tab == 'notes' && notes)
+              _FolderNotes(folderId: f.id)
             else if (_tab == 'automations' && board)
               ..._automations(f.id, muted)
             else if (_tab == 'chats') ...[
@@ -346,6 +354,80 @@ class _FolderHomeState extends ConsumerState<FolderHome> {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// The notes kept in a folder (Open WebUI 0.13.5), whoever wrote them.
+class _FolderNotes extends ConsumerStatefulWidget {
+  const _FolderNotes({required this.folderId});
+  final String folderId;
+
+  @override
+  ConsumerState<_FolderNotes> createState() => _FolderNotesState();
+}
+
+class _FolderNotesState extends ConsumerState<_FolderNotes> {
+  late Future<List<Note>> _notes = _load();
+
+  Future<List<Note>> _load() =>
+      NotesApi(ref.read(clientProvider)).inFolder(widget.folderId);
+
+  @override
+  Widget build(BuildContext context) {
+    final muted = context.nexus.muted;
+    return FutureBuilder<List<Note>>(
+      future: _notes,
+      builder: (context, snap) {
+        if (!snap.hasData) {
+          return const Padding(
+            padding: EdgeInsets.all(12),
+            child: Center(child: CircularProgressIndicator()),
+          );
+        }
+        final list = snap.data!;
+        if (list.isEmpty) {
+          return Padding(
+            padding: const EdgeInsets.all(12),
+            child: T(
+              'No notes in this folder. Open a note and use Move to folder.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: muted),
+            ),
+          );
+        }
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final n in list)
+              ListTile(
+                dense: true,
+                leading: Icon(
+                  Icons.description_outlined,
+                  size: 18,
+                  color: muted,
+                ),
+                title: Text(
+                  n.title.isEmpty ? tr('Untitled') : n.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                onTap: () async {
+                  await Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => NoteEditorScreen(
+                        api: NotesApi(ref.read(clientProvider)),
+                        id: n.id,
+                      ),
+                    ),
+                  );
+                  if (mounted) setState(() => _notes = _load());
+                },
+              ),
+          ],
+        );
+      },
     );
   }
 }

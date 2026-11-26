@@ -512,7 +512,7 @@ class ChatController extends Notifier<ChatState> {
     final models = ref.read(modelsProvider).value ?? const [];
     final next = models.where((m) => m.id == id).firstOrNull;
     final prev = models.where((m) => m.id == state.modelId).firstOrNull;
-    final tid = next?.meta['terminalId'];
+    final tid = next == null ? null : machineIdOf(next.meta, 'machineId');
     final terminals = ref.read(chatTerminalsProvider).value ?? const [];
     final picked = state.toolIds;
     Set<String>? tools;
@@ -594,12 +594,14 @@ class ChatController extends Notifier<ChatState> {
       return;
     }
     chat.extra
+      ..['machine_id'] = id.isEmpty ? null : id
       ..['terminal_id'] = id.isEmpty ? null : id
       ..['working_directory'] = '';
     unawaited(
       ref
           .read(clientProvider)
           .patchChat(chat.id, {
+            'machine_id': id.isEmpty ? null : id,
             'terminal_id': id.isEmpty ? null : id,
             'working_directory': '',
           })
@@ -2612,7 +2614,11 @@ bool queuedAnswered(Chat chat, String messageId) => chat.messages.values.any(
 /// in the chat): its id, '' for none, or null when the chat doesn't say
 /// (older chats and servers), which keeps the current pick.
 String? chatTerminalChoice(Chat chat) {
-  if (!chat.extra.containsKey('terminal_id')) return null;
-  final v = chat.extra['terminal_id'];
+  // Open WebUI 0.13.5 calls it machine_id.
+  final key = chat.extra.containsKey('machine_id')
+      ? 'machine_id'
+      : 'terminal_id';
+  if (!chat.extra.containsKey(key)) return null;
+  final v = chat.extra[key];
   return v is String ? v : '';
 }

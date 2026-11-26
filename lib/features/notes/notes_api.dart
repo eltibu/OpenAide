@@ -55,6 +55,30 @@ class NotePage {
   bool get isMain => id == 'main';
 }
 
+/// A tag on a note (Open WebUI 0.13.5): notes and chats share tags, each
+/// with an optional color from the web's palette.
+class NoteTag {
+  const NoteTag(this.name, {this.color});
+
+  factory NoteTag.fromJson(Map j) {
+    final meta = j['meta'];
+    final color = j['color'] ?? (meta is Map ? meta['color'] : null);
+    return NoteTag(
+      '${j['name'] ?? j['id'] ?? ''}',
+      color: color is String && color.isNotEmpty ? color : null,
+    );
+  }
+
+  final String name;
+  final String? color;
+}
+
+/// The tags in a server answer (a list of tag rows).
+List<NoteTag> noteTagsFrom(Object? list) => [
+  for (final t in (list is List ? list : const []).whereType<Map>())
+    if ('${t['name'] ?? ''}'.isNotEmpty) NoteTag.fromJson(t),
+];
+
 class Note {
   const Note({
     required this.id,
@@ -67,6 +91,8 @@ class Note {
     this.pagesRevision = 0,
     this.pageCount,
     this.writable = true,
+    this.folderId,
+    this.tags = const [],
   });
 
   factory Note.fromJson(Map j) {
@@ -89,8 +115,16 @@ class Note {
       pagesRevision: (data['pages_revision'] as num?)?.toInt() ?? 0,
       pageCount: (data['page_count'] as num?)?.toInt(),
       writable: j['write_access'] != false,
+      folderId: j['folder_id'] as String?,
+      tags: noteTagsFrom(j['tags']),
     );
   }
+
+  /// The sidebar folder the note is kept in (Open WebUI 0.13.5), or null.
+  final String? folderId;
+
+  /// Its tags, where the server sends them (search results, 0.13.5).
+  final List<NoteTag> tags;
 
   final String id;
   final String title;
@@ -197,6 +231,9 @@ Map<String, dynamic> noteFileItem(Map<String, dynamic> file) => {
   'size': file['meta']?['size'],
 };
 
+/// The id the server gives a tag called [name] (as `get_tag_id`).
+String tagIdOf(String name) => name.replaceAll(' ', '_').toLowerCase();
+
 class NotesApi {
   NotesApi(this.client);
   final OpenWebUiClient client;
@@ -288,6 +325,91 @@ class NotesApi {
       },
     ) as Map,
   );
+
+  String _tagsPath(String id) => '$_base/${Uri.encodeComponent(id)}/tags';
+
+  /// A note's tags (Open WebUI 0.13.5).
+  Future<List<NoteTag>> tags(String id) async =>
+      noteTagsFrom(await client.send('GET', _tagsPath(id)));
+
+  /// Adds the tag called [name] (made if new); the note's tags after.
+  Future<List<NoteTag>> addTag(String id, String name) async => noteTagsFrom(
+    await client.send('POST', _tagsPath(id), body: {'name': name.trim()}),
+  );
+
+  Future<List<NoteTag>> removeTag(String id, String name) async => noteTagsFrom(
+    await client.send('DELETE', _tagsPath(id), body: {'name': name}),
+  );
+
+  /// Gives a tag one of the web's colors ('blue', 'red'...).
+  Future<List<NoteTag>> setTagColor(
+    String id,
+    String name,
+    String color,
+  ) async => noteTagsFrom(
+    await client.send(
+      'PATCH',
+      _tagsPath(id),
+      body: {'name': name, 'color': color},
+    ),
+  );
+
+  /// Every tag on your notes, for suggestions: name, color and count.
+  Future<List<NoteTag>> allTags() async {
+    try {
+      return noteTagsFrom(await client.send('GET', '$_base/tags'));
+    } on ApiException {
+      return const [];
+    }
+  }
+
+  /// Notes with all of [tagIds] (and matching [query]), for the tag filter.
+  Future<List<Note>> search({
+    String? query,
+    List<String> tagIds = const [],
+  }) async {
+    final res = await client.send(
+      'GET',
+      '$_base/search',
+      query: {'query': ?query, if (tagIds.isNotEmpty) 'tag_ids': tagIds.first},
+    );
+    final items = res is Map ? res['items'] : res;
+    final notes = [
+      for (final n in (items as List? ?? const []).whereType<Map>())
+        Note.fromJson(n),
+    ];
+    if (tagIds.isEmpty) return notes;
+    // Filtered here too, as one query parameter holds a single value.
+    return [
+      for (final n in notes)
+        if (tagIds.every((t) => n.tags.any((x) => tagIdOf(x.name) == t))) n,
+    ];
+  }
+
+  /// Keeps the note in a sidebar folder ([folderId] null takes it out);
+  /// it then has the folder's read or edit access (Open WebUI 0.13.5).
+  Future<void> moveToFolder(String id, String? folderId) => client.send(
+    'POST',
+    '$_base/${Uri.encodeComponent(id)}/folder',
+    body: {'folder_id': folderId},
+  );
+
+  /// The notes kept in a folder, whoever wrote them (Open WebUI 0.13.5).
+  Future<List<Note>> inFolder(String folderId) async {
+    try {
+      final res = await client.send(
+        'GET',
+        '/api/v1/folders/${Uri.encodeComponent(folderId)}/notes',
+      );
+      return [
+        for (final n
+            in ((res as Map?)?['items'] as List? ?? const []).whereType<Map>())
+          Note.fromJson(n),
+      ];
+    } on ApiException {
+      return const [];
+    }
+  }
 
   Future<void> togglePin(String id) =>
       client.send('POST', '$_base/${Uri.encodeComponent(id)}/pin');

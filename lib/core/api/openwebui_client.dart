@@ -8,6 +8,7 @@ import '../models/chat.dart';
 import '../net/local_network.dart';
 import '../offline/offline_cache.dart';
 import '../models/model_info.dart';
+import 'server_version.dart';
 import 'sse.dart';
 
 class ApiException implements Exception {
@@ -69,6 +70,7 @@ class OpenWebUiClient {
     this.token,
     this.cookie,
     http.Client? httpClient,
+    this.machines,
   }) : baseUrl = _normalize(baseUrl),
        // Never plain http across the internet, whatever was saved before.
        _http = httpClient ?? EncryptedOnlyClient(null, true);
@@ -104,7 +106,13 @@ class OpenWebUiClient {
   };
 
   Uri _uri(String path, [Map<String, String>? query]) =>
-      Uri.parse('$baseUrl$path').replace(queryParameters: query);
+      Uri.parse('$baseUrl${machinesPath(path, machines ?? false)}')
+          .replace(queryParameters: query);
+
+  /// Whether the server calls terminals machines (Open WebUI 0.13.5 and
+  /// later), learnt from [config]; null until then. The app asks for the
+  /// old `/api/v1/terminals` addresses and they are moved to match.
+  bool? machines;
 
   /// Saved copies of reads, for when the server can't be reached; set
   /// once at start (null keeps nothing).
@@ -137,6 +145,38 @@ class OpenWebUiClient {
   }
 
   Future<dynamic> _sendLive(
+    String method,
+    String path, {
+    Object? body,
+    Map<String, String>? query,
+  }) async {
+    try {
+      return await _sendOnce(method, path, body: body, query: query);
+    } on ApiException catch (e) {
+      // Not yet known which name the server uses: an older server answers
+      // a new address with its web page (or 404), so try the other name.
+      // (A write to the old address on a newer server gets 405.)
+      final missing =
+          e.statusCode == 404 ||
+          e.statusCode == 405 ||
+          e.message == _notOpenWebUi;
+      if (machines != null || !missing || !isMachinesPath(path)) rethrow;
+      machines = true;
+      try {
+        return await _sendOnce(method, path, body: body, query: query);
+      } on ApiException catch (again) {
+        machines = null;
+        if (again.statusCode == 404 ||
+            again.statusCode == 405 ||
+            again.message == _notOpenWebUi) {
+          throw e;
+        }
+        rethrow;
+      }
+    }
+  }
+
+  Future<dynamic> _sendOnce(
     String method,
     String path, {
     Object? body,
@@ -297,8 +337,12 @@ class OpenWebUiClient {
   // ---- Server & auth ----
 
   /// Public server config: name, version, enabled features, auth options.
-  Future<Map<String, dynamic>> config() async =>
-      (await _send('GET', '/api/config') as Map).cast<String, dynamic>();
+  Future<Map<String, dynamic>> config() async {
+    final c = (await _send('GET', '/api/config') as Map)
+        .cast<String, dynamic>();
+    if ('${c['version'] ?? ''}'.isNotEmpty) machines = isOwui0135(c);
+    return c;
+  }
 
   /// Email/password sign-in. Stores and returns the JWT; throws
   /// [SignInStep] when the server wants a code or an admin's approval first.
@@ -827,7 +871,7 @@ class OpenWebUiClient {
   /// `/static/...`) as a full address; full addresses are kept.
   Uri serverUri(String pathOrUrl) => pathOrUrl.startsWith('http')
       ? Uri.parse(pathOrUrl)
-      : Uri.parse('$baseUrl$pathOrUrl');
+      : Uri.parse('$baseUrl${machinesPath(pathOrUrl, machines ?? false)}');
 
   /// Sign-in headers alone, for images and uploads.
   Map<String, String> get authHeaders => {

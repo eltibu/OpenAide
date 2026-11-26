@@ -115,6 +115,8 @@ class TerminalApi {
               token: client.token,
               cookie: client.cookie,
               httpClient: EncryptedOnlyClient(client.httpClient),
+              // Terminals are machines on Open WebUI 0.13.5.
+              machines: client.machines,
             )
           : OpenWebUiClient(
               baseUrl: server.url!,

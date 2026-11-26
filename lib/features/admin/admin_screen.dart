@@ -1,6 +1,7 @@
 import 'apps_screen.dart';
 import 'arena_screen.dart';
 import 'events_screen.dart';
+import 'router_models_screen.dart';
 
 import 'dart:convert';
 
@@ -113,12 +114,23 @@ class AdminScreen extends ConsumerWidget {
             subtitle: const T('How people rate the models'),
             onTap: () => open(const EvaluationsScreen()),
           ),
-          ListTile(
-            leading: const Icon(Icons.casino_outlined),
-            title: const T('Evaluations'),
-            subtitle: const T('Arena models for blind comparisons'),
-            onTap: () => open(const ArenaScreen()),
-          ),
+          // Open WebUI 0.13.5 turned arena models into router models.
+          if (isOwui0135(ref.watch(serverConfigProvider).value))
+            ListTile(
+              leading: const Icon(Icons.alt_route),
+              title: const T('Router models'),
+              subtitle: const T(
+                'One model that sends each question to the right model',
+              ),
+              onTap: () => open(const RouterModelsScreen()),
+            )
+          else
+            ListTile(
+              leading: const Icon(Icons.casino_outlined),
+              title: const T('Evaluations'),
+              subtitle: const T('Arena models for blind comparisons'),
+              onTap: () => open(const ArenaScreen()),
+            ),
           ListTile(
             leading: const Icon(Icons.toggle_on_outlined),
             title: const T('General'),

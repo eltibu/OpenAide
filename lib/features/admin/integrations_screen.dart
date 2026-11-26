@@ -123,7 +123,15 @@ class ServerKind {
     required this.enabled,
     required this.setEnabled,
     required this.label,
+    this.readKey,
   });
+
+  /// The list's name in the server's answer when it differs from [key]:
+  /// Open WebUI 0.13.5 answers `MACHINE_CONNECTIONS` and takes either.
+  final String? readKey;
+
+  /// The connections in a GET answer of [path].
+  List? listIn(Map res) => (res[readKey] ?? res[key]) as List?;
 
   final String title;
 
@@ -169,6 +177,7 @@ final terminalServerKind = ServerKind(
   title: 'Terminal servers',
   path: '/api/v1/configs/terminal_servers',
   key: 'TERMINAL_SERVER_CONNECTIONS',
+  readKey: 'MACHINE_CONNECTIONS',
   blank: () => {
     'id': '',
     'name': '',
@@ -243,7 +252,7 @@ class _ServerListState extends ConsumerState<ServerList> {
     try {
       final res = await ref.read(clientProvider).send('GET', _k.path) as Map;
       _list = [
-        for (final c in res[_k.key] as List? ?? const [])
+        for (final c in _k.listIn(res) ?? const [])
           if (c is Map) jsonDecode(jsonEncode(c)) as Map<String, dynamic>,
       ];
       _error = null;

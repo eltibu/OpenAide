@@ -4,7 +4,11 @@ import '../../core/widgets/empty_state.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
+
+import '../../core/api/server_version.dart';
 import '../../core/auth/session.dart';
+import '../workspace/access_editor.dart' show editAccess;
 import '../../core/theme.dart';
 import '../channels/channels_screen.dart';
 import '../chat/chat_controller.dart';
@@ -243,6 +247,20 @@ class _AutomationDetailState extends ConsumerState<AutomationDetail> {
               },
               icon: const Icon(Icons.edit_outlined),
             ),
+            // Open WebUI 0.13.5: shared automations. The owner and admins
+            // get its grants, so only they see Share.
+            if (a.accessGrants != null)
+              IconButton(
+                tooltip: tr('Share'),
+                onPressed: () => editAccess(
+                  context,
+                  ref,
+                  kind: 'automation',
+                  id: a.id,
+                  name: a.name,
+                ),
+                icon: const Icon(Icons.group_outlined),
+              ),
             IconButton(
               tooltip: tr('Duplicate'),
               onPressed: () => Navigator.push(
@@ -298,20 +316,16 @@ class _AutomationDetailState extends ConsumerState<AutomationDetail> {
                         ? '# ${channels.where((c) => c.id == a.channelId).firstOrNull?.name ?? 'channel'}'
                         : 'A new chat',
                   ),
-                  if (a.data['terminal'] is Map)
+                  if (a.machine case final machine?)
                     _Row(
                       'Terminal',
                       [
                         terminals
-                                .where(
-                                  (t) =>
-                                      t.id ==
-                                      (a.data['terminal'] as Map)['server_id'],
-                                )
+                                .where((t) => t.id == machine['server_id'])
                                 .firstOrNull
                                 ?.name ??
-                            '${(a.data['terminal'] as Map)['server_id']}',
-                        ?(a.data['terminal'] as Map)['cwd'] as String?,
+                            '${machine['server_id']}',
+                        ?machine['cwd'] as String?,
                       ].join(' · '),
                     ),
                   Padding(
@@ -322,6 +336,9 @@ class _AutomationDetailState extends ConsumerState<AutomationDetail> {
                     padding: const EdgeInsets.symmetric(horizontal: 20),
                     child: SelectableText(a.prompt),
                   ),
+                  if (isOwui0135(ref.watch(serverConfigProvider).value) &&
+                      a.writeAccess != false)
+                    ..._webhook(a, muted),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(20, 24, 20, 4),
                     child: T('Runs', style: TextStyle(color: muted)),
@@ -373,6 +390,79 @@ class _AutomationDetailState extends ConsumerState<AutomationDetail> {
 }
 
 extension on _AutomationDetailState {
+  /// Open WebUI 0.13.5: another service (a form, say) starts the
+  /// automation by calling its secret address, passing its answers in.
+  List<Widget> _webhook(Automation a, Color muted) {
+    final url = a.webhookUrl(ref.read(clientProvider).baseUrl);
+    return [
+      SwitchListTile(
+        title: const T('Start from another service'),
+        subtitle: T(
+          'A secret web address that runs it, with what the service sends '
+          'as variables.',
+          style: TextStyle(color: muted),
+        ),
+        value: a.webhook != null,
+        onChanged: _busy
+            ? null
+            : (on) => _do(
+                () => widget.api.save(a.id, {
+                  'name': a.name,
+                  'data': {
+                    ...a.data,
+                    'webhook': on
+                        ? {'allow_get': a.webhook?['allow_get'] == true}
+                        : null,
+                  },
+                  'is_active': a.active,
+                }),
+              ),
+      ),
+      if (url != null) ...[
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: SelectableText(
+            url,
+            style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Wrap(
+            spacing: 4,
+            children: [
+              TextButton.icon(
+                icon: const Icon(Icons.copy, size: 18),
+                label: const T('Copy address'),
+                onPressed: () async {
+                  await Clipboard.setData(ClipboardData(text: url));
+                  if (mounted) _say(context, 'Copied');
+                },
+              ),
+              TextButton.icon(
+                icon: const Icon(Icons.refresh, size: 18),
+                label: const T('New address'),
+                onPressed: _busy
+                    ? null
+                    : () => _do(
+                        () => widget.api.regenerateToken(a.id),
+                        'The old address no longer works',
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ] else if (a.webhook != null)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: T(
+            'Only its owner sees the address.',
+            style: TextStyle(color: muted),
+          ),
+        ),
+    ];
+  }
+
   /// A run went into a chat, or into a channel ("channel:" and its id), as the
   /// web's View chat / View channel.
   Future<void> _openRun(String id) async {
@@ -458,11 +548,15 @@ class _AutomationEditorState extends ConsumerState<AutomationEditor> {
   late String _model = _from?.modelId ?? '';
   late String _channel = _from?.channelId ?? '';
   late String _folder = _from?.folderId ?? '';
-  late String _terminal =
-      '${(_from?.data['terminal'] as Map?)?['server_id'] ?? ''}';
-  late final _cwd = TextEditingController(
-    text: '${(_from?.data['terminal'] as Map?)?['cwd'] ?? ''}',
-  );
+  late String _terminal = _from?.terminalId ?? '';
+  late final _cwd = TextEditingController(text: _from?.cwd ?? '');
+
+  Map<String, dynamic>? get _machine => _terminal.isEmpty
+      ? null
+      : {
+          'server_id': _terminal,
+          if (_cwd.text.trim().isNotEmpty) 'cwd': _cwd.text.trim(),
+        };
   bool _busy = false;
 
   /// The coding agents the picked terminal offers (Open WebUI 0.13.3).
@@ -524,12 +618,10 @@ class _AutomationEditorState extends ConsumerState<AutomationEditor> {
           'target': _channel.isEmpty || _isAgent
               ? {'type': 'chat'}
               : {'type': 'channel', 'channel_id': _channel},
-          'terminal': _terminal.isEmpty
-              ? null
-              : {
-                  'server_id': _terminal,
-                  if (_cwd.text.trim().isNotEmpty) 'cwd': _cwd.text.trim(),
-                },
+          // Open WebUI 0.13.5 calls it machine, older servers terminal;
+          // each ignores the other name.
+          'machine': _machine,
+          'terminal': _machine,
         },
         'is_active': _a?.active ?? true,
       });

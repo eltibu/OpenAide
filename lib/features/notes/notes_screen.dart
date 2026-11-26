@@ -1,4 +1,5 @@
 import '../comments/comments.dart' show CommentsButton;
+
 import 'dart:async';
 
 import '../../core/widgets/empty_state.dart';
@@ -21,6 +22,8 @@ import '../chat/formatting_toolbar.dart' show FormattingToolbar;
 import '../studio/record_notes.dart' show dictate;
 import '../studio/studio_export.dart' show pdfTheme, toPdf;
 import '../workspace/access_editor.dart' show editAccess;
+import '../../core/api/server_version.dart';
+import 'note_tags.dart';
 import 'notes_api.dart';
 import '../../core/widgets/markdown_style.dart';
 import '../../core/widgets/search_field.dart';
@@ -292,6 +295,9 @@ class _NoteEditorScreenState extends ConsumerState<NoteEditorScreen> {
   bool _saving = false;
   bool _uploading = false;
   List<Map<String, dynamic>> _files = const [];
+
+  /// The sidebar folder the note is in (Open WebUI 0.13.5).
+  String? _folderId;
   Object? _error;
   Timer? _debounce;
 
@@ -321,6 +327,7 @@ class _NoteEditorScreenState extends ConsumerState<NoteEditorScreen> {
     try {
       final n = await widget.api.get(widget.id);
       _title.text = n.title;
+      _folderId = n.folderId;
       _pages = n.pages;
       _pagesRevision = n.pagesRevision;
       if (_paged) {
@@ -642,6 +649,23 @@ class _NoteEditorScreenState extends ConsumerState<NoteEditorScreen> {
           ),
         );
         _say('Link copied');
+      case 'tags':
+        await editNoteTags(context, widget.id);
+      case 'folder':
+        try {
+          final moved = await moveNoteToFolder(
+            context,
+            ref,
+            widget.id,
+            current: _folderId,
+          );
+          if (moved != null) {
+            setState(() => _folderId = moved.isEmpty ? null : moved);
+            _say(moved.isEmpty ? 'Taken out of the folder' : 'Moved');
+          }
+        } catch (e) {
+          _say('$e');
+        }
       case 'upload':
         await _upload();
       case 'chat':
@@ -1144,6 +1168,23 @@ class _NoteEditorScreenState extends ConsumerState<NoteEditorScreen> {
                     title: T('Upload files'),
                   ),
                 ),
+                // Open WebUI 0.13.5: tags shared with chats, and folders.
+                if (isOwui0135(ref.read(serverConfigProvider).value)) ...[
+                  const PopupMenuItem(
+                    value: 'tags',
+                    child: ListTile(
+                      leading: Icon(Icons.sell_outlined),
+                      title: T('Tags'),
+                    ),
+                  ),
+                  const PopupMenuItem(
+                    value: 'folder',
+                    child: ListTile(
+                      leading: Icon(Icons.drive_file_move_outlined),
+                      title: T('Move to folder'),
+                    ),
+                  ),
+                ],
                 const PopupMenuDivider(),
                 const PopupMenuItem(
                   value: 'copy',

@@ -20,3 +20,50 @@ bool serverAtLeast(String? version, int major, int minor, int patch) {
 /// earlier messages edited, chats keep their terminal, and so on.
 bool isOwui0134(Map<String, dynamic>? config) =>
     serverAtLeast('${config?['version'] ?? ''}', 0, 13, 4);
+
+/// Open WebUI 0.13.5 and later: terminals are called machines, router
+/// models replace the arena, notes have tags and live in folders, and so on.
+bool isOwui0135(Map<String, dynamic>? config) =>
+    serverAtLeast('${config?['version'] ?? ''}', 0, 13, 5);
+
+/// Open WebUI 0.13.5 renamed terminal connections to machines: the app
+/// keeps asking for `/api/v1/terminals/...` and
+/// `/api/v1/configs/terminal_servers...`, and this gives the new address on
+/// a newer server ([machines] true) or the old one on an older server.
+String machinesPath(String path, bool machines) {
+  const pairs = [
+    ('/api/v1/configs/terminal_servers', '/api/v1/configs/machines'),
+    ('/api/v1/terminals', '/api/v1/machines'),
+  ];
+  for (final (old, now) in pairs) {
+    final from = machines ? old : now;
+    final to = machines ? now : old;
+    if (path == from ||
+        path.startsWith('$from/') ||
+        path.startsWith('$from?')) {
+      return '$to${path.substring(from.length)}';
+    }
+  }
+  return path;
+}
+
+/// Whether [path] is one that [machinesPath] moves.
+bool isMachinesPath(String path) =>
+    machinesPath(path, true) != path || machinesPath(path, false) != path;
+
+/// A machine id under its 0.13.5 key ([key], such as `machine_id` or
+/// `machineId`) or its former one (`terminal_id`, `terminalId`), as the
+/// server reads both. A present new key wins, even when empty.
+String? machineIdOf(Map? data, [String key = 'machine_id']) {
+  if (data == null) return null;
+  const legacy = {'machine_id': 'terminal_id', 'machineId': 'terminalId'};
+  final v = data.containsKey(key) ? data[key] : data[legacy[key]];
+  return v is String && v.isNotEmpty ? v : null;
+}
+
+/// An automation's machine (`{server_id, cwd}`): `data.machine` from
+/// 0.13.5, `data.terminal` before.
+Map? automationMachineOf(Map? data) {
+  final m = data?['machine'] ?? data?['terminal'];
+  return m is Map && m.isNotEmpty ? m : null;
+}

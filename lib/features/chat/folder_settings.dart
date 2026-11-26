@@ -4,6 +4,8 @@
 /// applies them.
 library;
 
+import '../../core/api/server_version.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -65,7 +67,7 @@ class _FolderSettingsState extends ConsumerState<_FolderSettings> {
       _name.text = '${f['name'] ?? ''}';
       _data = ((f['data'] as Map?) ?? const {}).cast<String, dynamic>();
       _system.text = '${_data['system_prompt'] ?? ''}';
-      _terminal = '${_data['terminal_id'] ?? ''}';
+      _terminal = machineIdOf(_data) ?? '';
       _directory.text = '${_data['working_directory'] ?? ''}';
       _files = [
         for (final x in (_data['files'] as List? ?? const []).whereType<Map>())
@@ -94,6 +96,9 @@ class _FolderSettingsState extends ConsumerState<_FolderSettings> {
                 ..._data,
                 'system_prompt': _system.text.trim(),
                 'files': _files,
+                // Both names: 0.13.5 reads machine_id (and drops the old one),
+                // older servers terminal_id.
+                'machine_id': _terminal.isEmpty ? null : _terminal,
                 'terminal_id': _terminal.isEmpty ? null : _terminal,
                 'working_directory':
                     _terminal.isEmpty || _directory.text.trim().isEmpty

@@ -1,3 +1,4 @@
+import '../../core/api/server_version.dart';
 import '../../core/api/openwebui_client.dart';
 import '../../core/models/model_info.dart';
 import '../notes/notes_api.dart' show fromServerTime;
@@ -13,6 +14,8 @@ class Automation {
     this.nextRun,
     this.lastRun,
     this.lastStatus,
+    this.accessGrants,
+    this.writeAccess,
   });
 
   factory Automation.fromJson(Map j) {
@@ -30,11 +33,32 @@ class Automation {
           ? fromServerTime(j['last_run_at'] as num)
           : null,
       lastStatus: last?['status'] as String?,
+      accessGrants: j['access_grants'] as List?,
+      writeAccess: j['write_access'] as bool?,
     );
   }
 
   final String id;
   final String name;
+
+  /// Who it is shared with (Open WebUI 0.13.5): sent to its owner and to
+  /// admins only, so it also says you may change the sharing.
+  final List? accessGrants;
+
+  /// Whether you may rename, reschedule, pause and run it (shared ones).
+  final bool? writeAccess;
+
+  /// Its webhook (Open WebUI 0.13.5): `{token, allow_get}` or null. Only
+  /// the owner sees the token.
+  Map? get webhook => data['webhook'] is Map ? data['webhook'] as Map : null;
+
+  /// The secret address another service calls to start it, or null.
+  String? webhookUrl(String serverUrl) {
+    final token = webhook?['token'];
+    if (token is! String || token.isEmpty) return null;
+    return '$serverUrl/api/v1/automations/hooks/'
+        '${Uri.encodeComponent(id)}/${Uri.encodeComponent(token)}';
+  }
 
   /// prompt, model_id, rrule, target, terminal: as the server keeps them.
   final Map<String, dynamic> data;
@@ -47,8 +71,12 @@ class Automation {
   String get prompt => '${data['prompt'] ?? ''}';
   String get modelId => '${data['model_id'] ?? ''}';
   String get rrule => '${data['rrule'] ?? ''}';
-  String get terminalId => '${(data['terminal'] as Map?)?['server_id'] ?? ''}';
-  String get cwd => '${(data['terminal'] as Map?)?['cwd'] ?? ''}';
+
+  /// Its machine (`data.machine` from Open WebUI 0.13.5, `data.terminal`
+  /// before), or null.
+  Map? get machine => automationMachineOf(data);
+  String get terminalId => '${machine?['server_id'] ?? ''}';
+  String get cwd => '${machine?['cwd'] ?? ''}';
 
   /// Runs a terminal's coding agent (Open WebUI 0.13.3).
   bool get isAgent => modelId.startsWith('agent:');
@@ -160,6 +188,11 @@ class AutomationsApi {
       return const [];
     }
   }
+
+  /// A new secret webhook address; the old one stops working.
+  Future<Automation> regenerateToken(String id) async => Automation.fromJson(
+    await client.send('POST', '${_id(id)}/token/regenerate') as Map,
+  );
 
   Future<void> toggle(String id) => client.send('POST', '${_id(id)}/toggle');
   Future<void> run(String id) => client.send('POST', '${_id(id)}/run');

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nexus_assistant/core/api/openwebui_client.dart';
+import 'package:nexus_assistant/core/api/server_version.dart';
 import 'package:nexus_assistant/features/admin/arena_screen.dart';
 
 void main() {
@@ -52,6 +53,11 @@ void main() {
   test('arena models are saved on the server', () async {
     final client = OpenWebUiClient(baseUrl: url!);
     await client.signIn(email!, password!);
+    // Open WebUI 0.13.5 replaced arena models with router models (tested
+    // in owui_0_13_5_test.dart).
+    if (isOwui0135(await client.config())) {
+      return markTestSkipped('Arena models became router models in 0.13.5');
+    }
     final before =
         await client.send('GET', '/api/v1/evaluations/config') as Map;
     addTearDown(

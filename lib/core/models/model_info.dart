@@ -1,3 +1,5 @@
+import '../api/server_version.dart';
+
 /// A model as exposed by Open WebUI's `/api/models`.
 ///
 /// The raw JSON is kept so that capabilities added to Open WebUI later
@@ -32,7 +34,7 @@ class ModelInfo {
   List<String> get actionIds => _strings(meta['actionIds']);
   List<String> get defaultFeatureIds => _strings(meta['defaultFeatureIds']);
   String? get terminalId =>
-      meta['terminalId'] as String? ?? agent?['terminal_id'] as String?;
+      machineIdOf(meta, 'machineId') ?? machineIdOf(agent);
 
   /// A coding agent (Claude Code, Codex, Pi...) offered by an Open Terminal
   /// (Open WebUI 0.13.1): `{terminal_id, provider, model}`, or null.

@@ -106,10 +106,8 @@ void main() {
         },
         'is_active': true,
       });
-      expect(withTerminal.data['terminal'], {
-        'server_id': 'local',
-        'cwd': '/work',
-      });
+      // Open WebUI 0.13.5 keeps it as `machine`, older servers `terminal`.
+      expect(withTerminal.machine, {'server_id': 'local', 'cwd': '/work'});
       expect(withTerminal.terminalId, 'local');
       expect(withTerminal.cwd, '/work');
 

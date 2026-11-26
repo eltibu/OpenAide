@@ -1,3 +1,4 @@
+import '../../core/api/server_version.dart';
 import '../comments/comments.dart' show CommentsButton;
 
 import 'dart:convert';
@@ -292,7 +293,7 @@ class _ModelEditorState extends ConsumerState<ModelEditor> {
       _suggestions = readSuggestions(m.meta['suggestion_prompts']);
       _image = m.meta['profile_image_url'] as String?;
       _voice = '${(m.meta['tts'] as Map?)?['voice'] ?? ''}';
-      _terminal = '${m.meta['terminalId'] ?? ''}';
+      _terminal = machineIdOf(m.meta, 'machineId') ?? '';
       _avatarConfig = VoiceAvatarConfig.fromMeta(m.meta);
       _i18n = {...?(m.meta['i18n'] as Map?)?.cast<String, dynamic>()};
     } else if (widget.copyOf case final c?) {
@@ -321,7 +322,7 @@ class _ModelEditorState extends ConsumerState<ModelEditor> {
       _suggestions = readSuggestions(c.meta['suggestion_prompts']);
       _image = c.meta['profile_image_url'] as String?;
       _voice = '${(c.meta['tts'] as Map?)?['voice'] ?? ''}';
-      _terminal = '${c.meta['terminalId'] ?? ''}';
+      _terminal = machineIdOf(c.meta, 'machineId') ?? '';
       _avatarConfig = VoiceAvatarConfig.fromMeta(c.meta);
       _i18n = {...?(c.meta['i18n'] as Map?)?.cast<String, dynamic>()};
     } else {
@@ -529,10 +530,16 @@ class _ModelEditorState extends ConsumerState<ModelEditor> {
     } else if (meta.containsKey('voice_avatar')) {
       meta['voice_avatar'] = null;
     }
+    // Open WebUI 0.13.5 reads machineId (the web writes it), older
+    // servers terminalId: both are kept in step.
     if (_terminal.isEmpty) {
-      meta.remove('terminalId');
+      meta
+        ..remove('terminalId')
+        ..remove('machineId');
     } else {
-      meta['terminalId'] = _terminal;
+      meta
+        ..['terminalId'] = _terminal
+        ..['machineId'] = _terminal;
     }
     final system = _system.text.trim();
     if (system.isEmpty) {

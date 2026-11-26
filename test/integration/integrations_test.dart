@@ -16,7 +16,7 @@ void main() {
     final client = OpenWebUiClient(baseUrl: url!);
     await client.signIn(email!, password!);
     for (final k in [toolServerKind, terminalServerKind]) {
-      final before = (await client.send('GET', k.path) as Map)[k.key];
+      final before = k.listIn(await client.send('GET', k.path) as Map);
       final c = k.blank()..['url'] = 'http://127.0.0.1:9';
       if (k == toolServerKind) {
         (c['info'] as Map)['name'] = 'Test tools';
@@ -33,7 +33,7 @@ void main() {
         },
       );
       final saved =
-          ((await client.send('GET', k.path) as Map)[k.key] as List).single
+          (k.listIn(await client.send('GET', k.path) as Map)!).single
               as Map<String, dynamic>;
       expect(k.label(saved), startsWith('Test'));
       expect(k.enabled(saved), isTrue);
@@ -48,7 +48,7 @@ void main() {
         },
       );
       final again =
-          ((await client.send('GET', k.path) as Map)[k.key] as List).single
+          (k.listIn(await client.send('GET', k.path) as Map)!).single
               as Map<String, dynamic>;
       expect(isPublicConnection(again), isTrue);
       expect(k.enabled(again), isFalse);

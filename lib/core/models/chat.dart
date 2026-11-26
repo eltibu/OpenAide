@@ -190,7 +190,8 @@ class ChatMessage {
         f['exists'] == false) {
       return null;
     }
-    final terminal = f['terminal_id'] ?? f['terminal_selector'];
+    final terminal =
+        f['machine_id'] ?? f['terminal_id'] ?? f['terminal_selector'];
     final path = f['full_path'] ?? f['path'];
     // A chat file shown while a terminal is picked keeps its server path.
     if (path is String && path.startsWith('/api/v1/files/')) {

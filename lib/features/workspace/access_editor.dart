@@ -53,6 +53,7 @@ String accessPath(String kind, String id) => switch (kind) {
   'note' => '/api/v1/notes/$id/access/update',
   'channel' => '/api/v1/channels/$id/access/update',
   'folder' => '/api/v1/folders/$id/access/update',
+  'automation' => '/api/v1/automations/$id/access/update',
   _ => throw ArgumentError(kind),
 };
 
@@ -66,6 +67,7 @@ String itemPath(String kind, String id) => switch (kind) {
   'note' => '/api/v1/notes/$id',
   'channel' => '/api/v1/channels/$id',
   'folder' => '/api/v1/folders/$id',
+  'automation' => '/api/v1/automations/$id',
   _ => throw ArgumentError(kind),
 };
 
