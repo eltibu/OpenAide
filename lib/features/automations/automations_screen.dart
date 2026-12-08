@@ -305,10 +305,16 @@ class _AutomationDetailState extends ConsumerState<AutomationDetail> {
                   ),
                   _Row(
                     'Schedule',
-                    Schedule.parse(a.rrule)
-                        .describe((h, m) => _time(context, h, m)),
+                    [
+                      for (final r in [a.rrule, ...a.moreSchedules])
+                        if (r.trim().isNotEmpty)
+                          Schedule.parse(r)
+                              .describe((h, m) => _time(context, h, m)),
+                    ].join('\n').ifEmpty('Run by hand only'),
                   ),
                   if (a.active) _Row('Next run', _when(context, a.nextRun)),
+                  if (a.expiresAt != null)
+                    _Row('Stops', _when(context, a.expiresAt)),
                   _Row('Model', modelName(a.modelId)),
                   _Row(
                     'Sends to',
@@ -330,11 +336,22 @@ class _AutomationDetailState extends ConsumerState<AutomationDetail> {
                     ),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
-                    child: T('Instructions', style: TextStyle(color: muted)),
+                    child: T(
+                      a.isCode ? 'Python action' : 'Instructions',
+                      style: TextStyle(color: muted),
+                    ),
                   ),
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 20),
-                    child: SelectableText(a.prompt),
+                    child: SelectableText(
+                      a.isCode ? '${a.data['code'] ?? ''}' : a.prompt,
+                      style: a.isCode
+                          ? const TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 12,
+                            )
+                          : null,
+                    ),
                   ),
                   if (isOwui0135(ref.watch(serverConfigProvider).value) &&
                       a.writeAccess != false)
@@ -366,7 +383,11 @@ class _AutomationDetailState extends ConsumerState<AutomationDetail> {
                       ),
                       title: Text(_when(context, r.at)),
                       subtitle: Text(
-                        r.error?.isNotEmpty == true ? r.error! : r.status,
+                        r.error?.isNotEmpty == true
+                            ? r.error!
+                            : r.output?.trim().isNotEmpty == true
+                            ? r.output!.trim()
+                            : r.status,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -551,6 +572,9 @@ class _AutomationEditorState extends ConsumerState<AutomationEditor> {
   late String _terminal = _from?.terminalId ?? '';
   late final _cwd = TextEditingController(text: _from?.cwd ?? '');
 
+  /// When it stops running (Open WebUI 0.14.0); null for never.
+  late DateTime? _expires = _from?.expiresAt;
+
   Map<String, dynamic>? get _machine => _terminal.isEmpty
       ? null
       : {
@@ -624,6 +648,9 @@ class _AutomationEditorState extends ConsumerState<AutomationEditor> {
           'terminal': _machine,
         },
         'is_active': _a?.active ?? true,
+        'expires_at': _expires == null
+            ? null
+            : _expires!.microsecondsSinceEpoch * 1000,
       });
       if (mounted) Navigator.pop(context);
     } catch (e) {
@@ -842,6 +869,58 @@ class _AutomationEditorState extends ConsumerState<AutomationEditor> {
                 ),
               ),
             ),
+          if (s.frequency != 'ONCE' &&
+              isOwui0140(ref.watch(serverConfigProvider).value))
+            ListTile(
+              leading: const Icon(Icons.event_busy_outlined),
+              title: const T('Stop on'),
+              subtitle: _from?.moreSchedules.isNotEmpty == true
+                  ? T(
+                      'Its other schedules stay as they are.',
+                      style: TextStyle(color: context.nexus.muted),
+                    )
+                  : null,
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextButton(
+                    onPressed: () async {
+                      final d = await showDatePicker(
+                        context: context,
+                        initialDate:
+                            _expires ??
+                            DateTime.now().add(const Duration(days: 30)),
+                        firstDate: DateTime.now(),
+                        lastDate: DateTime(2100),
+                      );
+                      if (d != null) {
+                        setState(
+                          () => _expires = DateTime(
+                            d.year,
+                            d.month,
+                            d.day,
+                            23,
+                            59,
+                          ),
+                        );
+                      }
+                    },
+                    child: _expires == null
+                        ? const T('Never')
+                        : Text(
+                            MaterialLocalizations.of(context)
+                                .formatMediumDate(_expires!),
+                          ),
+                  ),
+                  if (_expires != null)
+                    IconButton(
+                      tooltip: tr('Never stop'),
+                      icon: const Icon(Icons.close, size: 18),
+                      onPressed: () => setState(() => _expires = null),
+                    ),
+                ],
+              ),
+            ),
           const Divider(),
           dropdown<String>(Icons.auto_awesome_outlined, _model, [
             for (final m in models) (m.id, m.name),
@@ -897,4 +976,8 @@ class _AutomationEditorState extends ConsumerState<AutomationEditor> {
       ),
     );
   }
+}
+
+extension on String {
+  String ifEmpty(String other) => isEmpty ? other : this;
 }

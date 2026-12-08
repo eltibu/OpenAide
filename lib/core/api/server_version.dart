@@ -67,3 +67,60 @@ Map? automationMachineOf(Map? data) {
   final m = data?['machine'] ?? data?['terminal'];
   return m is Map && m.isNotEmpty ? m : null;
 }
+
+/// Open WebUI 0.14.0 and later: background generation moved to the System
+/// Model, replies are runs, automations keep triggers and an action, and
+/// folders have tasks.
+bool isOwui0140(Map<String, dynamic>? config) =>
+    serverAtLeast('${config?['version'] ?? ''}', 0, 14, 0);
+
+/// The address Open WebUI 0.14.0 uses for one the app asks for under its
+/// older name ([path] unchanged when it didn't move):
+/// `/api/v1/tasks/<job>` (titles, tags, follow-ups...) is now
+/// `/api/v1/system_model/<job>` (`/api/v1/tasks` holds folder tasks now),
+/// `/api/tasks...` (running replies) are runs, and reindexing knowledge
+/// is the retrieval reindex.
+String owui0140Path(String path) {
+  final q = path.indexOf('?');
+  final base = q < 0 ? path : path.substring(0, q);
+  final rest = q < 0 ? '' : path.substring(q);
+  String? moved;
+  final job = RegExp(
+    r'^/api/v1/tasks/(config(?:/update)?|(?:title|follow_up|tags|image_prompt|queries|auto|emoji|moa)/completions)$',
+  ).firstMatch(base);
+  if (job != null) {
+    moved = '/api/v1/system_model/${job[1]}';
+  } else if (base == '/api/tasks') {
+    moved = '/api/v1/runs';
+  } else if (base == '/api/v1/knowledge/reindex' ||
+      base == '/api/v1/memories/reindex') {
+    moved = '/api/v1/retrieval/reindex';
+  } else {
+    final stop = RegExp(r'^/api/tasks/stop/(.+)$').firstMatch(base);
+    final chat = RegExp(r'^/api/tasks/chat/(.+?)(/stop|/resume)?$')
+        .firstMatch(base);
+    if (stop != null) {
+      moved = '/api/v1/runs/${stop[1]}/cancel';
+    } else if (chat != null) {
+      final tail = switch (chat[2]) {
+        '/stop' => '/cancel',
+        '/resume' => '/resume',
+        _ => '',
+      };
+      moved = '/api/v1/chats/${chat[1]}/runs$tail';
+    }
+  }
+  return moved == null ? path : '$moved$rest';
+}
+
+/// The ids of the replies a request started or touched: `run_ids` (and
+/// `run_id`) from Open WebUI 0.14.0, `task_ids` (`task_id`) before.
+List<String> runIdsOf(Object? res) {
+  if (res is! Map) return const [];
+  return [
+    for (final key in const ['run_ids', 'task_ids'])
+      ...(res[key] as List? ?? const []).whereType<String>(),
+    for (final key in const ['run_id', 'task_id'])
+      if (res[key] is String) res[key] as String,
+  ];
+}

@@ -9,7 +9,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="${1:-${E2E_WORKDIR:-$HOME/.cache/openaide-e2e}}"
-OWUI_VERSION="${OWUI_VERSION:-0.13.5}"
+OWUI_VERSION="${OWUI_VERSION:-0.14.0}"
 OPEN_TERMINAL_VERSION="${OPEN_TERMINAL_VERSION:-0.14.6}"
 PORT="${OWUI_PORT:-8080}"
 TERM_PORT="${TERM_PORT:-8100}"
@@ -66,6 +66,8 @@ export IMAGE_GENERATION_ENGINE=openai
 export IMAGES_OPENAI_API_BASE_URL="http://127.0.0.1:$FAKE_PORT/v1"
 export IMAGES_OPENAI_API_KEY=fake
 export ENABLE_NOTES=true
+export ENABLE_TASKS=true
+export ENABLE_TEAMS=true
 export ENABLE_API_KEYS=true
 export ENABLE_ADMIN_CHAT_ACCESS=true
 export ENABLE_CHANNELS=true

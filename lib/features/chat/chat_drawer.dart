@@ -15,7 +15,11 @@ import '../../core/models/chat.dart';
 import '../../core/models/model_info.dart';
 import 'model_pins.dart';
 import '../admin/admin_screen.dart';
+import '../../core/api/server_version.dart';
+import '../activity/activity_screen.dart';
 import '../automations/automations_screen.dart';
+import '../tasks/my_tasks_screen.dart';
+import '../teams/teams_screen.dart';
 import '../calendar/calendar_screen.dart';
 import '../channels/channels_api.dart' show Channel;
 import '../channels/channels_screen.dart';
@@ -1387,6 +1391,12 @@ class _Account extends ConsumerWidget {
           ),
         if (features['enable_automations'] == true)
           item(Icons.schedule, 'Automations', (_) => const AutomationsScreen()),
+        if (features['enable_tasks'] == true)
+          item(Icons.task_alt, 'My Tasks', (_) => const MyTasksScreen()),
+        if (features['enable_teams'] == true)
+          item(Icons.groups_outlined, 'Teams', (_) => const TeamsScreen()),
+        if (isOwui0140(ref.watch(serverConfigProvider).value))
+          item(Icons.history, 'Activity', (_) => const ActivityScreen()),
         if (features['enable_channels'] == true)
           item(Icons.tag, 'Channels', (_) => const ChannelsScreen()),
         const Divider(height: 8),

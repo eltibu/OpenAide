@@ -1,5 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/api/server_version.dart';
 
 import '../../core/auth/session.dart';
 import '../../core/theme.dart';
@@ -252,7 +256,24 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                   controlAffinity: ListTileControlAffinity.leading,
                   activeColor: c.color,
                   title: Text(c.name),
-                  subtitle: c.isDefault ? const T('Default') : null,
+                  subtitle: c.isDefault
+                      ? const T('Default')
+                      : c.syncError != null
+                      ? Text(
+                          c.syncError!,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.error,
+                          ),
+                        )
+                      : c.isSubscribed
+                      ? const T('Subscribed · read-only')
+                      : c.isCaldav
+                      ? const T('Synced with CalDAV')
+                      : c.publishToken != null
+                      ? const T('Published')
+                      : null,
                   secondary: c.isSystem || (me != null && c.userId != me)
                       ? null
                       : PopupMenuButton<String>(
@@ -260,6 +281,14 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                             Navigator.pop(sheet);
                             if (v == 'edit') {
                               await _newCalendar(edit: c);
+                            } else if (v == 'refresh') {
+                              await _run(() => _api.refresh(c.id));
+                            } else if (v == 'import') {
+                              await _importIcs(c);
+                            } else if (v == 'publish') {
+                              await _publish(c);
+                            } else if (v == 'unpublish') {
+                              await _run(() => _api.unpublish(c.id));
                             } else {
                               v == 'default'
                                   ? await _run(() => _api.makeDefault(c.id))
@@ -271,6 +300,31 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                               value: 'edit',
                               child: T('Rename or recolor'),
                             ),
+                            if (c.isSubscribed || c.isCaldav)
+                              const PopupMenuItem(
+                                value: 'refresh',
+                                child: T('Refresh now'),
+                              ),
+                            if (c.source == null && _v014) ...[
+                              const PopupMenuItem(
+                                value: 'import',
+                                child: T('Import .ics file'),
+                              ),
+                              if (_feature('enable_calendar_publishing'))
+                                PopupMenuItem(
+                                  value: 'publish',
+                                  child: T(
+                                    c.publishToken == null
+                                        ? 'Publish a link'
+                                        : 'Copy or reset link',
+                                  ),
+                                ),
+                              if (c.publishToken != null)
+                                const PopupMenuItem(
+                                  value: 'unpublish',
+                                  child: T('Stop publishing'),
+                                ),
+                            ],
                             if (!c.isDefault)
                               const PopupMenuItem(
                                 value: 'default',
@@ -292,10 +346,248 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                   _newCalendar();
                 },
               ),
+              if (_v014 && _feature('enable_calendar_subscriptions'))
+                ListTile(
+                  leading: const Icon(Icons.rss_feed),
+                  title: const T('Subscribe to a calendar link'),
+                  subtitle: const T('Holidays, sports, school: an iCal link'),
+                  onTap: () {
+                    Navigator.pop(sheet);
+                    _subscribe();
+                  },
+                ),
+              if (_v014 && _feature('enable_calendar_caldav'))
+                ListTile(
+                  leading: const Icon(Icons.sync),
+                  title: const T('Connect iCloud, Fastmail or Nextcloud'),
+                  subtitle: const T('Two-way sync with CalDAV'),
+                  onTap: () {
+                    Navigator.pop(sheet);
+                    _connectCaldav();
+                  },
+                ),
             ],
           ),
         ),
       ),
+    );
+  }
+
+  bool get _v014 => isOwui0140(ref.read(serverConfigProvider).value);
+
+  bool _feature(String key) =>
+      (ref.read(serverConfigProvider).value?['features'] as Map?)?[key] !=
+      false;
+
+  void _say(String text) =>
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(tr(text))));
+
+  Future<void> _subscribe() async {
+    final url = TextEditingController();
+    final name = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (d) => AlertDialog(
+        title: const T('Subscribe to a calendar'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: url,
+              autofocus: true,
+              keyboardType: TextInputType.url,
+              decoration: InputDecoration(
+                labelText: tr('iCal link'),
+                hintText: 'webcal://… or https://….ics',
+              ),
+            ),
+            TextField(
+              controller: name,
+              decoration: InputDecoration(labelText: tr('Name (optional)')),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(d, false),
+            child: const T('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(d, true),
+            child: const T('Subscribe'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || url.text.trim().isEmpty) return;
+    await _run(() => _api.subscribe(url.text.trim(), name: name.text.trim()));
+  }
+
+  Future<void> _importIcs(Calendar c) async {
+    final picked = await FilePicker.pickFiles();
+    if (picked.isEmpty) return;
+    final f = picked.first;
+    var count = 0;
+    await _run(() async {
+      count = await _api.importIcs(c.id, await f.readAsBytes(), f.name);
+    });
+    if (mounted) _say('Imported $count events');
+  }
+
+  Future<void> _publish(Calendar c) async {
+    var cal = c;
+    if (c.publishToken != null) {
+      final reset = await showDialog<bool>(
+        context: context,
+        builder: (d) => AlertDialog(
+          title: const T('Published link'),
+          content: SelectableText(
+            c.publishedUrl(ref.read(clientProvider).baseUrl) ?? '',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(d, true),
+              child: const T('Reset link'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(d, false),
+              child: const T('Copy'),
+            ),
+          ],
+        ),
+      );
+      if (reset == null) return;
+      if (!reset) {
+        await Clipboard.setData(
+          ClipboardData(
+            text: c.publishedUrl(ref.read(clientProvider).baseUrl) ?? '',
+          ),
+        );
+        if (mounted) _say('Link copied');
+        return;
+      }
+    }
+    try {
+      cal = await _api.publish(c.id);
+      final link = cal.publishedUrl(ref.read(clientProvider).baseUrl);
+      if (link != null) {
+        await Clipboard.setData(ClipboardData(text: link));
+        if (mounted) {
+          _say('Link copied. Anyone with it can read this calendar.');
+        }
+      }
+    } catch (e) {
+      if (mounted) _say('$e');
+    }
+    await _load(calendars: true);
+  }
+
+  Future<void> _connectCaldav() async {
+    final url = TextEditingController();
+    final user = TextEditingController();
+    final password = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (d) => AlertDialog(
+        title: const T('Connect a CalDAV account'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: url,
+              keyboardType: TextInputType.url,
+              decoration: InputDecoration(
+                labelText: tr('Server address'),
+                hintText: 'https://caldav.icloud.com',
+              ),
+            ),
+            TextField(
+              controller: user,
+              decoration: InputDecoration(labelText: tr('Username')),
+            ),
+            TextField(
+              controller: password,
+              obscureText: true,
+              decoration: InputDecoration(labelText: tr('App password')),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(d, false),
+            child: const T('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(d, true),
+            child: const T('Find calendars'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final account = (url.text.trim(), user.text.trim(), password.text);
+    List<Map> found;
+    try {
+      found = await _api.discoverCaldav(account.$1, account.$2, account.$3);
+    } catch (e) {
+      if (mounted) _say('$e');
+      return;
+    }
+    if (!mounted) return;
+    final chosen = {
+      for (final c in found)
+        if (c['connected'] != true) '${c['url']}',
+    };
+    final pick = await showDialog<bool>(
+      context: context,
+      builder: (d) => StatefulBuilder(
+        builder: (d, setD) => AlertDialog(
+          title: const T('Calendars to sync'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (found.isEmpty) const T('No calendars found'),
+                for (final c in found)
+                  CheckboxListTile(
+                    value:
+                        c['connected'] == true ||
+                        chosen.contains('${c['url']}'),
+                    onChanged: c['connected'] == true
+                        ? null
+                        : (on) => setD(
+                            () => on == true
+                                ? chosen.add('${c['url']}')
+                                : chosen.remove('${c['url']}'),
+                          ),
+                    title: Text('${c['name'] ?? c['url']}'),
+                    subtitle: c['connected'] == true
+                        ? const T('Already connected')
+                        : null,
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(d, false),
+              child: const T('Cancel'),
+            ),
+            FilledButton(
+              onPressed: chosen.isEmpty ? null : () => Navigator.pop(d, true),
+              child: const T('Connect'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (pick != true) return;
+    await _run(
+      () => _api.connectCaldav(account.$1, account.$2, account.$3, [
+        for (final c in found)
+          if (chosen.contains('${c['url']}')) c,
+      ]),
     );
   }
 

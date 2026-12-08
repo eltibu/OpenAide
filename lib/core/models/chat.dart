@@ -327,9 +327,11 @@ class Chat {
     List<String>? models,
     Map<String, dynamic>? extra,
     Map<String, dynamic>? variables,
+    List<Map<String, dynamic>>? todos,
   }) : models = models ?? [],
        extra = extra ?? {},
-       variables = variables ?? {};
+       variables = variables ?? {},
+       todos = todos ?? [];
 
   /// Builds from a `/api/v1/chats/{id}` response.
   factory Chat.fromServer(Map<String, dynamic> json) {
@@ -348,6 +350,8 @@ class Chat {
       currentId: history['currentId'] as String?,
       models: (body['models'] as List?)?.whereType<String>().toList(),
       variables: (json['variables'] as Map?)?.cast<String, dynamic>(),
+      // To-dos (Open WebUI 0.14.0), called tasks before.
+      todos: todoItems(json['todos'] ?? json['tasks']),
       extra: {
         for (final e in body.entries)
           if (!known.contains(e.key)) e.key: e.value,
@@ -365,6 +369,11 @@ class Chat {
 
   /// Answers to the model's Chat Variables, kept beside the chat.
   final Map<String, dynamic> variables;
+
+  /// The checklist the model keeps while it works through a request
+  /// (`write_todos`): `{id, content, status}` with status pending,
+  /// in_progress, completed or cancelled.
+  List<Map<String, dynamic>> todos;
 
   /// The visible conversation: walk from [currentId] up to the root.
   List<ChatMessage> get thread {
@@ -629,3 +638,11 @@ class Attachment {
 /// The file id in a server content path such as `/api/v1/files/<id>/content`.
 String? fileIdFromPath(String path) =>
     RegExp(r'/api/v1/files/([^/?#]+)').firstMatch(path)?.group(1);
+
+/// The to-do items in [raw] (a chat's `todos`, or an event's), skipping
+/// anything that isn't one.
+List<Map<String, dynamic>> todoItems(Object? raw) => [
+  for (final t in raw is List ? raw : const [])
+    if (t is Map && '${t['content'] ?? ''}'.trim().isNotEmpty)
+      t.cast<String, dynamic>(),
+];

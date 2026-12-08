@@ -295,7 +295,7 @@ class _SideChatState extends ConsumerState<SideChat> {
       case 'chat:message:error' when data is Map:
         _error = '${(data['error'] as Map?)?['content'] ?? data['error']}';
         done = true;
-      case 'chat:tasks:cancel':
+      case 'chat:tasks:cancel' || 'chat:runs:cancel':
         done = true;
     }
     if (!mounted) return;

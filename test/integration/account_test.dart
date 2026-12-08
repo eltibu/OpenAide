@@ -48,7 +48,15 @@ void main() {
     try {
       final key = await api.createApiKey();
       expect(key, startsWith('sk-'));
-      expect(await api.apiKey(), key);
+      final saved = await api.apiKey();
+      // Open WebUI 0.14.0 shows a key once, then only a hint of it.
+      expect(
+        saved == key ||
+            (saved != null &&
+                saved.contains('…') &&
+                saved.endsWith(key.substring(key.length - 4))),
+        isTrue,
+      );
       await api.deleteApiKey();
       expect(await api.apiKey(), isNull);
     } finally {

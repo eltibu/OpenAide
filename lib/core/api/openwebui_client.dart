@@ -71,6 +71,7 @@ class OpenWebUiClient {
     this.cookie,
     http.Client? httpClient,
     this.machines,
+    this.owui0140,
   }) : baseUrl = _normalize(baseUrl),
        // Never plain http across the internet, whatever was saved before.
        _http = httpClient ?? EncryptedOnlyClient(null, true);
@@ -106,8 +107,18 @@ class OpenWebUiClient {
   };
 
   Uri _uri(String path, [Map<String, String>? query]) =>
-      Uri.parse('$baseUrl${machinesPath(path, machines ?? false)}')
-          .replace(queryParameters: query);
+      Uri.parse('$baseUrl${_path(path)}').replace(queryParameters: query);
+
+  /// [path] as this server names it (see [machinesPath], [owui0140Path]).
+  String _path(String path) {
+    final p = machinesPath(path, machines ?? false);
+    return owui0140 == true ? owui0140Path(p) : p;
+  }
+
+  /// Whether the server is Open WebUI 0.14.0 or later, learnt from
+  /// [config]; null until then. The app asks for the 0.13 addresses of
+  /// the jobs that moved and they are moved to match.
+  bool? owui0140;
 
   /// Whether the server calls terminals machines (Open WebUI 0.13.5 and
   /// later), learnt from [config]; null until then. The app asks for the
@@ -160,7 +171,23 @@ class OpenWebUiClient {
           e.statusCode == 404 ||
           e.statusCode == 405 ||
           e.message == _notOpenWebUi;
-      if (machines != null || !missing || !isMachinesPath(path)) rethrow;
+      if (!missing) rethrow;
+      // The same for the addresses Open WebUI 0.14.0 moved.
+      if (owui0140 == null && owui0140Path(path) != path) {
+        owui0140 = true;
+        try {
+          return await _sendOnce(method, path, body: body, query: query);
+        } on ApiException catch (again) {
+          owui0140 = null;
+          if (again.statusCode == 404 ||
+              again.statusCode == 405 ||
+              again.message == _notOpenWebUi) {
+            throw e;
+          }
+          rethrow;
+        }
+      }
+      if (machines != null || !isMachinesPath(path)) rethrow;
       machines = true;
       try {
         return await _sendOnce(method, path, body: body, query: query);
@@ -340,7 +367,10 @@ class OpenWebUiClient {
   Future<Map<String, dynamic>> config() async {
     final c = (await _send('GET', '/api/config') as Map)
         .cast<String, dynamic>();
-    if ('${c['version'] ?? ''}'.isNotEmpty) machines = isOwui0135(c);
+    if ('${c['version'] ?? ''}'.isNotEmpty) {
+      machines = isOwui0135(c);
+      owui0140 = isOwui0140(c);
+    }
     return c;
   }
 
@@ -527,11 +557,7 @@ class OpenWebUiClient {
         if (action == 'answer') 'timed_out': false,
       },
     );
-    if (res is! Map) return const [];
-    return [
-      ...(res['task_ids'] as List? ?? const []).whereType<String>(),
-      if (res['task_id'] is String) res['task_id'] as String,
-    ];
+    return runIdsOf(res);
   }
 
   /// Records a thumbs up/down (and its reason) for Admin > Evaluations, the
@@ -786,7 +812,7 @@ class OpenWebUiClient {
     }
     return (
       chatId: res['chat_id'] as String,
-      taskIds: (res['task_ids'] as List? ?? []).whereType<String>().toList(),
+      taskIds: runIdsOf(res),
       queued: res['queued'] == true,
     );
   }
@@ -871,7 +897,7 @@ class OpenWebUiClient {
   /// `/static/...`) as a full address; full addresses are kept.
   Uri serverUri(String pathOrUrl) => pathOrUrl.startsWith('http')
       ? Uri.parse(pathOrUrl)
-      : Uri.parse('$baseUrl${machinesPath(pathOrUrl, machines ?? false)}');
+      : Uri.parse('$baseUrl${_path(pathOrUrl)}');
 
   /// Sign-in headers alone, for images and uploads.
   Map<String, String> get authHeaders => {
@@ -992,7 +1018,8 @@ class OpenWebUiClient {
     return text;
   }
 
-  /// Stops a running reply; what was written so far stays saved.
+  /// Stops a running reply; what was written so far stays saved. (A run
+  /// from Open WebUI 0.14.0: the address is moved by [owui0140Path].)
   Future<void> stopTask(String taskId) =>
       _send('POST', '/api/tasks/stop/$taskId');
 }

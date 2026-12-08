@@ -54,7 +54,9 @@ void main() {
     expect(String.fromCharCodes(db.take(15)), 'SQLite format 3');
     final exported = await client.getBytes('/api/v1/configs/export');
     expect(exported, isNotEmpty);
-    expect(await client.send('POST', '/api/v1/knowledge/reindex'), isTrue);
+    // Open WebUI 0.14.0 reindexes everything in the background.
+    final reindex = await client.send('POST', '/api/v1/knowledge/reindex');
+    expect(reindex == true || (reindex as Map)['status'] == true, isTrue);
 
     // Banners save and come back.
     final banner = {...newBanner(), 'content': 'Maintenance tonight'};

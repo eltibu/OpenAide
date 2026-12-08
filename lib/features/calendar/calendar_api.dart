@@ -50,6 +50,8 @@ class Calendar {
     required this.isDefault,
     required this.isSystem,
     required this.userId,
+    this.source,
+    this.publishToken,
   });
 
   factory Calendar.fromJson(Map j) => Calendar(
@@ -59,7 +61,36 @@ class Calendar {
     isDefault: j['is_default'] == true,
     isSystem: j['is_system'] == true,
     userId: '${j['user_id'] ?? ''}',
+    source: (j['data'] as Map?)?['source'] as Map?,
+    publishToken:
+        ((j['data'] as Map?)?['publish'] as Map?)?['token'] as String?,
   );
+
+  /// Where its events come from (Open WebUI 0.14.0): an iCal link it
+  /// follows, or a CalDAV account (`type: caldav`); null for a local one.
+  final Map? source;
+
+  /// Its secret publish link's token, owner only (Open WebUI 0.14.0).
+  final String? publishToken;
+
+  /// Follows an iCal link: its events are read-only.
+  bool get isSubscribed => source != null && source!['type'] != 'caldav';
+
+  /// Synced both ways with a CalDAV account (iCloud, Fastmail, Nextcloud).
+  bool get isCaldav => source?['type'] == 'caldav';
+
+  /// Why the last refresh failed, or null.
+  String? get syncError {
+    final e = source?['error'];
+    return e is String && e.isNotEmpty ? e : null;
+  }
+
+  /// The link others open in their own calendar app, or null when it
+  /// isn't published.
+  String? publishedUrl(String serverUrl) => publishToken == null
+      ? null
+      : '$serverUrl/api/v1/calendars/${Uri.encodeComponent(id)}/publish/'
+            '${Uri.encodeComponent(publishToken!)}.ics';
 
   final String id;
   final String name;
@@ -192,6 +223,76 @@ class CalendarApi {
 
   Future<void> deleteCalendar(String id) =>
       client.send('DELETE', '$_base/${Uri.encodeComponent(id)}/delete');
+
+  /// Follows an iCal (webcal) link as a read-only calendar.
+  Future<void> subscribe(String url, {String? name, Color? color}) =>
+      client.send(
+        'POST',
+        '$_base/subscribe',
+        body: {
+          'url': url,
+          if (name != null && name.isNotEmpty) 'name': name,
+          if (color != null) 'color': colorHex(color),
+        },
+      );
+
+  /// Fetches a subscribed or CalDAV calendar's events now.
+  Future<void> refresh(String id) =>
+      client.send('POST', '$_base/${Uri.encodeComponent(id)}/refresh');
+
+  /// Copies an .ics file's events into a local calendar; how many.
+  Future<int> importIcs(String id, List<int> bytes, String filename) async {
+    final res = await client.sendFile(
+      '$_base/${Uri.encodeComponent(id)}/import',
+      bytes,
+      filename,
+    );
+    return ((res as Map?)?['count'] as num?)?.toInt() ?? 0;
+  }
+
+  /// Makes (or resets) the secret link others can follow it with.
+  Future<Calendar> publish(String id) async => Calendar.fromJson(
+    await client.send('POST', '$_base/${Uri.encodeComponent(id)}/publish')
+        as Map,
+  );
+
+  Future<void> unpublish(String id) =>
+      client.send('DELETE', '$_base/${Uri.encodeComponent(id)}/publish');
+
+  /// A CalDAV account's calendars: `{url, name, color, connected}`.
+  Future<List<Map>> discoverCaldav(
+    String url,
+    String username,
+    String password,
+  ) async =>
+      ((await client.send(
+                'POST',
+                '$_base/caldav/discover',
+                body: {'url': url, 'username': username, 'password': password},
+              )) as List? ??
+              const [])
+          .whereType<Map>()
+          .toList();
+
+  /// Syncs [calendars] (from [discoverCaldav]) both ways.
+  Future<void> connectCaldav(
+    String url,
+    String username,
+    String password,
+    List<Map> calendars,
+  ) => client.send(
+    'POST',
+    '$_base/caldav/connect',
+    body: {
+      'url': url,
+      'username': username,
+      'password': password,
+      'calendars': [
+        for (final c in calendars)
+          {'url': c['url'], 'name': c['name'], 'color': ?c['color']},
+      ],
+    },
+  );
 
   Future<void> makeDefault(String id) =>
       client.send('POST', '$_base/${Uri.encodeComponent(id)}/default');

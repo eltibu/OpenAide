@@ -131,6 +131,10 @@ class AccountStatus extends ConsumerWidget {
   }
 }
 
+/// Whether [key] is the hint Open WebUI 0.14.0 gives for a saved key
+/// ("sk-…abcd") rather than the key itself.
+bool isApiKeyHint(String key) => key.contains('…');
+
 /// Your sign-in token and API key, for scripts and other apps.
 class ApiKeys extends ConsumerStatefulWidget {
   const ApiKeys({super.key});
@@ -143,6 +147,10 @@ class _ApiKeysState extends ConsumerState<ApiKeys> {
   String? _key;
   bool _loaded = false;
   bool _show = false;
+
+  /// Open WebUI 0.14.0 shows a key only once, when it is made; after that
+  /// the server gives a hint (its first and last characters) instead.
+  bool get _isHint => _key != null && isApiKeyHint(_key!);
 
   @override
   void initState() {
@@ -191,6 +199,9 @@ class _ApiKeysState extends ConsumerState<ApiKeys> {
         _key = key;
         _show = true;
       });
+      if (ref.read(clientProvider).owui0140 == true && mounted) {
+        _say(context, 'Copy the key now: the server shows it only once');
+      }
     } catch (e) {
       if (mounted) _say(context, '$e');
     }
@@ -252,19 +263,25 @@ class _ApiKeysState extends ConsumerState<ApiKeys> {
           ListTile(
             contentPadding: EdgeInsets.zero,
             title: const T('API key'),
-            subtitle: SelectableText(
-              _show ? _key! : hide(_key!),
-              style: TextStyle(color: muted),
-            ),
-            onTap: () => setState(() => _show = !_show),
+            subtitle: _isHint
+                ? Text(
+                    '${_key!} · ${tr('shown only once, when it is made')}',
+                    style: TextStyle(color: muted),
+                  )
+                : SelectableText(
+                    _show ? _key! : hide(_key!),
+                    style: TextStyle(color: muted),
+                  ),
+            onTap: _isHint ? null : () => setState(() => _show = !_show),
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                IconButton(
-                  tooltip: tr('Copy API key'),
-                  icon: const Icon(Icons.copy),
-                  onPressed: () => _copy(_key!, 'API key'),
-                ),
+                if (!_isHint)
+                  IconButton(
+                    tooltip: tr('Copy API key'),
+                    icon: const Icon(Icons.copy),
+                    onPressed: () => _copy(_key!, 'API key'),
+                  ),
                 PopupMenuButton<String>(
                   onSelected: (v) => v == 'new' ? _create() : _delete(),
                   itemBuilder: (_) => const [

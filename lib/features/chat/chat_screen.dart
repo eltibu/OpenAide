@@ -47,6 +47,7 @@ import 'rich_input.dart';
 import 'side_panel.dart';
 import 'streaming_fade.dart';
 import 'chat_controller.dart';
+import 'todos_bar.dart';
 import 'composer_draft.dart';
 import 'reply_notify.dart';
 import 'chat_drawer.dart';
@@ -2288,6 +2289,7 @@ class _ComposerState extends ConsumerState<_Composer> {
           mainAxisSize: MainAxisSize.min,
           children: [
             const PendingAttachments(),
+            const TodosBar(),
             _QueuedMessages(onEdit: _fill),
             if (_recording)
               VoiceNoteBar(

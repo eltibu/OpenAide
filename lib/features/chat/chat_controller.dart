@@ -2124,8 +2124,11 @@ class ChatController extends Notifier<ChatState> {
             ? const []
             : (reply.extra['embeds'] as List? ?? const []);
         reply.extra['embeds'] = [...embeds, ...kept];
-      case 'chat:tasks:cancel':
+      case 'chat:tasks:cancel' || 'chat:runs:cancel':
         run.finish();
+      case 'chat:message:todos' || 'chat:message:tasks' when data is Map:
+        chat.todos = todoItems(data['todos'] ?? data['tasks']);
+        state = state.copyWith(chat: chat);
       case 'chat:title' when data is String:
         chat.title = data;
         refreshChatLists(ref.invalidate);
