@@ -63,13 +63,8 @@ void main() {
       final got = await me.send('GET', '/api/v1/folders/$id') as Map;
       expect((got['data'] as Map?)?['share_mode'], 'continue');
 
-      final shared = [
-        for (final f in (await friend.send(
-          'GET',
-          '/api/v1/folders/shared',
-        ) as List).whereType<Map>())
-          SharedFolder.fromJson(f),
-      ];
+      // /api/v1/folders/shared before 0.14.1, the one list after.
+      final shared = await loadSharedFolders(friend, friendId);
       final mine = shared.firstWhere((f) => f.id == id);
       expect(mine.writable, isFalse);
       expect(mine.name, 'nexus shared');

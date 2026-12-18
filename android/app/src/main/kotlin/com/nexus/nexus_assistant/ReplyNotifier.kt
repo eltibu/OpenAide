@@ -121,6 +121,14 @@ class ReplyNotifier(private val activity: Activity) : MethodChannel.MethodCallHa
                 )
                 result.success(null)
             }
+            "backgroundSession" -> {
+                BackgroundCheck.keepSession(
+                    activity,
+                    call.argument<String>("baseUrl"),
+                    call.argument<String>("session"),
+                )
+                result.success(null)
+            }
             "backgroundOn" -> result.success(BackgroundCheck.isOn(activity))
             // Instant: see LiveListen.
             "instantOn" -> result.success(BackgroundCheck.isOn(activity) && LiveListen.isOn(activity))

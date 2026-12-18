@@ -44,6 +44,7 @@ import 'folder_settings.dart';
 import 'shared_folders.dart';
 import '../workspace/access_editor.dart' show editAccess;
 import '../../core/i18n/app_strings.dart';
+import '../library/library_screen.dart';
 
 /// The web UI's sidebar: a short list of places at the top (new chat,
 /// search, notes, workspace), then Channels, Folders and Chats as sections
@@ -1382,6 +1383,17 @@ class _Account extends ConsumerWidget {
             Icons.sticky_note_2_outlined,
             'Notes',
             (_) => const NotesScreen(),
+          ),
+        // Open WebUI 0.14.1: saved artifacts and shared canvases.
+        if (features['enable_artifacts'] == true ||
+            features['enable_canvas'] == true)
+          item(
+            Icons.collections_bookmark_outlined,
+            'Library',
+            (_) => LibraryScreen(
+              artifacts: features['enable_artifacts'] == true,
+              canvases: features['enable_canvas'] == true,
+            ),
           ),
         if (features['enable_calendar'] == true)
           item(

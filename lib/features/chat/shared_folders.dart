@@ -6,6 +6,7 @@ library;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/api/openwebui_client.dart';
 import '../../core/auth/session.dart';
 import '../../core/theme.dart';
 import 'chat_controller.dart';
@@ -24,7 +25,8 @@ class SharedFolder {
     id: '${j['id']}',
     name: '${j['name'] ?? ''}',
     owner: '${j['owner_name'] ?? ''}',
-    writable: j['permission'] == 'write',
+    // Open WebUI 0.14.1 says write_access (the combined folder list).
+    writable: j['permission'] == 'write' || j['write_access'] == true,
     parentId: j['parent_id'] as String?,
   );
 
@@ -53,20 +55,52 @@ class SharedChat {
 
 /// Folders shared with you; the ones you own are left out, since they're
 /// in your own list.
-final sharedFoldersProvider = FutureProvider<List<SharedFolder>>((ref) async {
+final sharedFoldersProvider = FutureProvider<List<SharedFolder>>(
+  (ref) => loadSharedFolders(
+    ref.watch(clientProvider),
+    ref.watch(sessionProvider).value?.user?['id'],
+  ),
+);
+
+/// Folders shared with the person [me] (empty when the server can't say).
+Future<List<SharedFolder>> loadSharedFolders(
+  OpenWebUiClient client,
+  Object? me,
+) async {
   try {
-    final res = await ref
-        .watch(clientProvider)
-        .send('GET', '/api/v1/folders/shared');
-    final me = ref.watch(sessionProvider).value?.user?['id'];
-    return [
-      for (final f in (res as List? ?? const []).whereType<Map>())
-        if (me == null || f['user_id'] != me) SharedFolder.fromJson(f),
-    ];
+    return sharedFoldersIn(
+      await client.send('GET', '/api/v1/folders/shared'),
+      me,
+      combined: false,
+    );
+  } catch (_) {
+    // Open WebUI 0.14.1 dropped /shared: shared folders are in the one list.
+  }
+  try {
+    return sharedFoldersIn(
+      await client.send('GET', '/api/v1/folders/'),
+      me,
+      combined: true,
+    );
   } catch (_) {
     return const [];
   }
-});
+}
+
+/// The folders shared with you in [res]. From the combined list
+/// ([combined], Open WebUI 0.14.1) only folders with an owner other than
+/// you count.
+List<SharedFolder> sharedFoldersIn(
+  Object? res,
+  Object? me, {
+  required bool combined,
+}) => [
+  for (final f in (res as List? ?? const []).whereType<Map>())
+    if (combined
+        ? f['user_id'] != null && f['user_id'] != me && me != null
+        : me == null || f['user_id'] != me)
+      SharedFolder.fromJson(f),
+];
 
 /// One page of ten of a shared folder's chats, and whether more follow.
 Future<(List<SharedChat>, bool)> sharedFolderChats(

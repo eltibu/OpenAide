@@ -245,7 +245,9 @@ final pinnedChatsProvider = FutureProvider<List<ChatSummary>>(
 );
 
 final foldersProvider = FutureProvider<List<Folder>>(
-  (ref) => ref.watch(clientProvider).folders(),
+  (ref) => ref
+      .watch(clientProvider)
+      .folders(me: ref.watch(sessionProvider).value?.user?['id'] as String?),
 );
 
 /// A folder's chats: the first `pages` pages of ten.

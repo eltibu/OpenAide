@@ -130,7 +130,12 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     if (result == null) return;
     await ref
         .read(sessionProvider.notifier)
-        .signInWithBrowser(base, result.token, result.cookie);
+        .signInWithBrowser(
+          base,
+          result.token,
+          result.cookie,
+          session: result.session,
+        );
   }
 
   @override

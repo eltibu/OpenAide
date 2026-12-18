@@ -36,6 +36,8 @@ String twoStepSummary(Map status) {
 
 /// The server asks for a recent sign-in before these changes.
 bool needsFreshSignIn(Object error) =>
+    (error is ApiException &&
+        error.message.trim() == 'reauthentication_required') ||
     '$error'.contains('reauthentication_required');
 
 class TwoStepSettings extends ConsumerWidget {

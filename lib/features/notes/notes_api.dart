@@ -411,6 +411,54 @@ class NotesApi {
     }
   }
 
+  /// Links into note [id] (its page [pageId]) from notes you can read
+  /// (Open WebUI 0.14.1): `{note_id, note_title, page_id, page_title,
+  /// kind, context}`.
+  Future<List<Map>> backlinks(String id, {String? pageId}) async => [
+    for (final l
+        in (await client.send(
+              'GET',
+              '$_base/${Uri.encodeComponent(id)}/backlinks',
+              query: {'page_id': ?pageId},
+            )) as List? ??
+            const [])
+      if (l is Map) l,
+  ];
+
+  /// Earlier versions of page [pageId] of note [id], newest first
+  /// (Open WebUI 0.14.1): `{id, title, created_at}`.
+  Future<List<Map>> history(String id, String pageId) async => [
+    for (final h
+        in (await client.send(
+              'GET',
+              '$_base/${Uri.encodeComponent(id)}/history',
+              query: {'page_id': pageId},
+            )) as List? ??
+            const [])
+      if (h is Map) h,
+  ];
+
+  /// The Markdown of one earlier version.
+  Future<String> historyText(String id, String historyId) async {
+    final h =
+        await client.send(
+          'GET',
+          '$_base/${Uri.encodeComponent(id)}/history/'
+              '${Uri.encodeComponent(historyId)}',
+        ) as Map? ??
+        const {};
+    final snap = h['snapshot'];
+    return snap is Map ? '${snap['md'] ?? ''}' : '';
+  }
+
+  /// Puts an earlier version back; the page as it is now is kept in the
+  /// history first.
+  Future<void> restoreHistory(String id, String historyId) => client.send(
+    'POST',
+    '$_base/${Uri.encodeComponent(id)}/history/'
+        '${Uri.encodeComponent(historyId)}/restore',
+  );
+
   Future<void> togglePin(String id) =>
       client.send('POST', '$_base/${Uri.encodeComponent(id)}/pin');
 

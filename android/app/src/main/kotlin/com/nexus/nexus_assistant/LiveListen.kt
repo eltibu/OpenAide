@@ -19,6 +19,7 @@ import android.os.HandlerThread
 import android.os.IBinder
 import android.os.PowerManager
 import io.socket.client.IO
+import io.socket.client.Manager
 import io.socket.client.Socket
 import io.socket.engineio.client.transports.WebSocket
 import org.json.JSONObject
@@ -190,14 +191,19 @@ class LiveListen : Service() {
     private fun connect() {
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val base = prefs.getString("baseUrl", null)
-        val token = prefs.getString("token", null)?.let(KeystoreBox::open)
-        if (base.isNullOrEmpty() || token.isNullOrEmpty() || !prefs.getBoolean("instant", false)) {
+        val handed = prefs.getString("token", null)?.let(KeystoreBox::open)
+        if (base.isNullOrEmpty() || handed.isNullOrEmpty() || !prefs.getBoolean("instant", false)) {
             stopSelf()
             return
         }
         val cookie = prefs.getString("cookie", "")?.let(KeystoreBox::open) ?: ""
-        val key = "$base\n$token\n$cookie"
+        // A connection stays signed in once open: a renewed 15-minute token
+        // (Open WebUI 0.14.2) is no reason to reconnect.
+        val key = "$base\n$handed\n$cookie"
         if (key == signedIn && socket != null) return
+        // The socket sends this map on every (re)connect: it gets the
+        // current token before each try.
+        val authMap = mutableMapOf("token" to (BackgroundCheck.accessToken(this) ?: handed))
         socket?.off()
         socket?.close()
 
@@ -206,7 +212,7 @@ class LiveListen : Service() {
             // Keeps a sub-path such as http://host/chat working.
             path = (uri.path ?: "").trimEnd('/') + "/ws/socket.io"
             transports = arrayOf(WebSocket.NAME)
-            auth = mapOf("token" to token)
+            auth = authMap
             if (cookie.isNotEmpty()) extraHeaders = mapOf("Cookie" to listOf(cookie))
             forceNew = true
             reconnection = true
@@ -214,7 +220,11 @@ class LiveListen : Service() {
             reconnectionDelayMax = 60000
         }
         val s = IO.socket(URI(uri.scheme, null, uri.host, uri.port, null, null, null), options)
+        s.io().on(Manager.EVENT_RECONNECT_ATTEMPT) {
+            authMap["token"] = BackgroundCheck.accessToken(this@LiveListen) ?: handed
+        }
         s.on(Socket.EVENT_CONNECT) {
+            val token = authMap["token"]
             // Channel messages come to the channels' rooms, joined here:
             // user-join joins them on Open WebUI 0.13, join-channels on older
             // servers (as chat_socket.dart does).

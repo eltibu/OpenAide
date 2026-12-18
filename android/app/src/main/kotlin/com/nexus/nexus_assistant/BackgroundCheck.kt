@@ -17,6 +17,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.UUID
 
 /**
  * Settings > Notifications > While the app is closed: about every 15
@@ -62,7 +63,15 @@ class BackgroundCheck : JobService() {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val scheduler = context.getSystemService(JobScheduler::class.java)
             if (!enabled || baseUrl.isNullOrEmpty() || token.isNullOrEmpty()) {
+                // The checks' own session (below) stays for turning them
+                // on again; signing out drops it through [keepSession].
+                val session = prefs.getString("session", null)
+                val sessionBase = prefs.getString("sessionBase", null)
                 prefs.edit().clear().apply()
+                if (session != null) {
+                    prefs.edit().putString("session", session)
+                        .putString("sessionBase", sessionBase).apply()
+                }
                 scheduler.cancel(JOB)
                 LiveListen.update(context)
                 return
@@ -86,6 +95,85 @@ class BackgroundCheck : JobService() {
             )
         }
 
+        /**
+         * Open WebUI 0.14.2 sign-ins last 15 minutes and are renewed with a
+         * refresh token that works once. The checks get a session of their
+         * own at sign-in ([session], JSON from /api/v1/auths/sessions), so
+         * they never use the app's refresh token twice. Null [session]
+         * drops it (signing out).
+         */
+        fun keepSession(context: Context, baseUrl: String?, session: String?) = synchronized(lock) {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            if (session.isNullOrEmpty() || baseUrl.isNullOrEmpty()) {
+                prefs.edit().remove("session").remove("sessionBase").apply()
+            } else {
+                prefs.edit().putString("session", KeystoreBox.seal(session))
+                    .putString("sessionBase", baseUrl).apply()
+            }
+        }
+
+        /** The token to send: the checks' own session's, renewed when it's
+         * about to run out, else the one the app handed over. */
+        fun accessToken(context: Context): String? = synchronized(lock) {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val handed = prefs.getString("token", null)?.let(KeystoreBox::open)
+            val base = prefs.getString("baseUrl", null) ?: return handed
+            if (prefs.getString("sessionBase", null) != base) return handed
+            val sealed = prefs.getString("session", null) ?: return handed
+            val session = try {
+                JSONObject(KeystoreBox.open(sealed) ?: return handed)
+            } catch (_: Exception) {
+                return handed
+            }
+            val now = System.currentTimeMillis() / 1000
+            val token = session.optString("token")
+            if (session.optLong("expires_at") - 60 > now && !session.has("pending_request_id")) {
+                return token
+            }
+            // One use per refresh token: the id is saved first, so a retry
+            // after a lost answer asks for the same new pair.
+            val requestId = session.optString("pending_request_id").ifEmpty {
+                UUID.randomUUID().toString().also {
+                    session.put("pending_request_id", it)
+                    prefs.edit().putString("session", KeystoreBox.seal(session.toString())).apply()
+                }
+            }
+            val cookie = prefs.getString("cookie", "")?.let(KeystoreBox::open) ?: ""
+            val connection = URL(base.trimEnd('/') + "/api/v1/auths/sessions/refresh")
+                .openConnection() as HttpURLConnection
+            try {
+                connection.connectTimeout = 15000
+                connection.readTimeout = 20000
+                connection.requestMethod = "POST"
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.setRequestProperty("Accept", "application/json")
+                if (cookie.isNotEmpty()) connection.setRequestProperty("Cookie", cookie)
+                connection.outputStream.use {
+                    it.write(
+                        JSONObject().put("refresh_token", session.optString("refresh_token"))
+                            .put("request_id", requestId).toString().toByteArray(),
+                    )
+                }
+                val code = connection.responseCode
+                if (code == 401 || code == 403) {
+                    // The session ended: sign in again in the app.
+                    prefs.edit().remove("session").remove("sessionBase").apply()
+                    return handed
+                }
+                if (code != 200) return token
+                val next = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                if (next.optString("refresh_token").isEmpty()) return token
+                prefs.edit().putString("session", KeystoreBox.seal(next.toString())).apply()
+                return next.optString("token")
+            } catch (_: Exception) {
+                // No answer: the same request id is tried next time.
+                return token
+            } finally {
+                connection.disconnect()
+            }
+        }
+
         /** One check now; the job and [LiveListen] take turns. */
         fun checkNow(context: Context) = synchronized(lock) { check(context) }
 
@@ -107,7 +195,8 @@ class BackgroundCheck : JobService() {
         private fun check(context: Context) {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val base = prefs.getString("baseUrl", null) ?: return
-            val token = prefs.getString("token", null)?.let(KeystoreBox::open) ?: return
+            if (!prefs.contains("token")) return
+            val token = accessToken(context) ?: return
             val cookie = prefs.getString("cookie", "")?.let(KeystoreBox::open) ?: ""
             val since = prefs.getLong("since", System.currentTimeMillis() / 1000)
             val now = System.currentTimeMillis() / 1000

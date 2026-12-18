@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 
+import '../auth/token_keeper.dart';
 import '../models/chat.dart';
 import '../net/local_network.dart';
 import '../offline/offline_cache.dart';
@@ -47,6 +48,12 @@ String friendlyApiError(int statusCode, String message) {
       !text.startsWith('{') &&
       text != 'null';
   if (statusCode < 400) return text;
+  // Open WebUI 0.14.2 asks for a recent sign-in before new API keys and
+  // device approvals.
+  if (text == 'reauthentication_required') {
+    return 'For this the server wants a fresh sign-in. Sign out and in '
+        'again, then try within 5 minutes.';
+  }
   if (readable) return text;
   return switch (statusCode) {
     401 => 'You were signed out of the server. Sign in again.',
@@ -67,17 +74,26 @@ String friendlyApiError(int statusCode, String message) {
 class OpenWebUiClient {
   OpenWebUiClient({
     required String baseUrl,
-    this.token,
+    this._token,
     this.cookie,
     http.Client? httpClient,
     this.machines,
     this.owui0140,
+    this.keeper,
   }) : baseUrl = _normalize(baseUrl),
        // Never plain http across the internet, whatever was saved before.
        _http = httpClient ?? EncryptedOnlyClient(null, true);
 
   final String baseUrl;
-  String? token;
+  String? _token;
+
+  /// The access token (or API key) sent with every request.
+  String? get token => keeper?.token ?? _token;
+  set token(String? value) => _token = value;
+
+  /// Renews a short-lived access token (Open WebUI 0.14.2 sessions); null
+  /// for an API key or a long-lived token from an older server.
+  TokenKeeper? keeper;
 
   /// Cookies from an in-app browser sign-in, sent with every request so they
   /// pass a login gate (reverse-proxy portal) in front of Open WebUI.
@@ -103,7 +119,7 @@ class OpenWebUiClient {
     'Content-Type': 'application/json',
     'Accept': 'application/json',
     if (token != null) 'Authorization': 'Bearer $token',
-    if (cookie != null && cookie!.isNotEmpty) 'Cookie': cookie!,
+    'Cookie': ?gateCookies(cookie),
   };
 
   Uri _uri(String path, [Map<String, String>? query]) =>
@@ -253,6 +269,40 @@ class OpenWebUiClient {
   /// lookup briefly failing, are retried; the request never left the phone,
   /// so retrying can't duplicate anything.
   Future<http.StreamedResponse> _open(http.BaseRequest Function() build) async {
+    final k = keeper;
+    if (k != null) await _freshToken(k);
+    final res = await _openOnce(build);
+    if (k == null || res.statusCode != 401 || k.ended) return res;
+    // The access token ran out (or the server restarted): renew it once
+    // and send again; the refused request did nothing.
+    await res.stream.drain<void>();
+    await _freshToken(k, force: true);
+    return _openOnce(build);
+  }
+
+  Future<void> _freshToken(TokenKeeper k, {bool force = false}) async {
+    try {
+      await k.fresh(force: force);
+    } on SessionEnded {
+      throw ApiException(
+        401,
+        'You were signed out of the server. Sign in again.',
+      );
+    } catch (e) {
+      // Not reachable right now: send with what we have; the server says
+      // whether it still works.
+      if (force) {
+        throw ApiException(
+          0,
+          "Can't reach the server to renew your sign-in. Try again.",
+        );
+      }
+    }
+  }
+
+  Future<http.StreamedResponse> _openOnce(
+    http.BaseRequest Function() build,
+  ) async {
     const delays = [Duration(milliseconds: 600), Duration(seconds: 2)];
     for (var attempt = 0; ; attempt++) {
       final req = build()..followRedirects = false;
@@ -397,6 +447,95 @@ class OpenWebUiClient {
       return res;
     }
     throw SignInStep(this, res);
+  }
+
+  /// Whether [token] is a short-lived sign-in (Open WebUI 0.14.2: 15
+  /// minutes) that needs a native session to stay signed in.
+  bool get needsNativeSession {
+    final t = token;
+    if (t == null || t.startsWith('sk-') || keeper != null) return false;
+    final claims = jwtClaims(t);
+    final exp = (claims['exp'] as num?)?.toInt();
+    if (claims['sid'] is! String || exp == null) return false;
+    return exp - nowSeconds() < const Duration(days: 2).inSeconds;
+  }
+
+  /// Opens a native session for this app ([name] shows in the person's
+  /// list of sign-ins) with the current, recent sign-in: an access token
+  /// with a refresh token (Open WebUI 0.14.0 and later). Null when the
+  /// server has none to give.
+  Future<SessionCredentials?> startNativeSession(String name) async {
+    try {
+      return SessionCredentials.fromJson(
+        await _send('POST', sessionsPath, body: {'name': name}),
+      );
+    } on ApiException {
+      return null;
+    }
+  }
+
+  /// Ends session [id] on the server (best effort).
+  Future<void> endNativeSession(String? id) async {
+    if (id == null || id.isEmpty) return;
+    try {
+      await _send('DELETE', '$sessionsPath/${Uri.encodeComponent(id)}');
+    } catch (_) {}
+  }
+
+  /// Starts a browser sign-in for this app (Open WebUI 0.14.0 and later):
+  /// returns the request's id; the person signs in and approves it at
+  /// `/auth/sessions/<id>`, and the server sends a code to [redirectUri].
+  Future<String?> requestBrowserSignIn({
+    required String name,
+    required String redirectUri,
+    required Pkce pkce,
+  }) async {
+    try {
+      final res = await _send(
+        'POST',
+        '$sessionsPath/requests',
+        body: {
+          'name': name,
+          'redirect_uri': redirectUri,
+          'state': pkce.state,
+          'code_challenge': pkce.challenge,
+        },
+      );
+      return res is Map ? res['session_id'] as String? : null;
+    } on ApiException catch (e) {
+      // An older server has no such sign-in.
+      if (e.statusCode == 404 ||
+          e.statusCode == 405 ||
+          e.message == _notOpenWebUi) {
+        return null;
+      }
+      rethrow;
+    }
+  }
+
+  /// Swaps the code from an approved browser sign-in for a session.
+  Future<SessionCredentials> exchangeBrowserSignIn({
+    required String sessionId,
+    required String code,
+    required Pkce pkce,
+    required String redirectUri,
+  }) async {
+    final creds = SessionCredentials.fromJson(
+      await _send(
+        'POST',
+        '$sessionsPath/exchange',
+        body: {
+          'session_id': sessionId,
+          'code': code,
+          'code_verifier': pkce.verifier,
+          'redirect_uri': redirectUri,
+        },
+      ),
+    );
+    if (creds == null) {
+      throw ApiException(401, 'The server did not sign you in. Try again.');
+    }
+    return creds;
   }
 
   /// The signed-in user; also validates a stored token or API key.
@@ -650,11 +789,15 @@ class OpenWebUiClient {
 
   // ---- Folders ----
 
-  Future<List<Folder>> folders() async {
+  /// Your own folders. Since Open WebUI 0.14.1 the same list also holds
+  /// the folders others shared with you (they have their own section), so
+  /// with [me] those are left out.
+  Future<List<Folder>> folders({String? me}) async {
     final res = await _send('GET', '/api/v1/folders/') as List? ?? const [];
     return [
       for (final f in res.whereType<Map>())
-        Folder.fromJson(f.cast<String, dynamic>()),
+        if (me == null || f['user_id'] == null || f['user_id'] == me)
+          Folder.fromJson(f.cast<String, dynamic>()),
     ];
   }
 
@@ -902,7 +1045,7 @@ class OpenWebUiClient {
   /// Sign-in headers alone, for images and uploads.
   Map<String, String> get authHeaders => {
     if (token != null) 'Authorization': 'Bearer $token',
-    if (cookie != null && cookie!.isNotEmpty) 'Cookie': cookie!,
+    'Cookie': ?gateCookies(cookie),
   };
 
   /// Any JSON endpoint of the server, for features that wrap its APIs

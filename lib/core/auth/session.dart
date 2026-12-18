@@ -1,35 +1,67 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../features/auth/sso_login_screen.dart' show clearBrowserCookies;
-import '../../features/chat/reply_notify.dart' show setBackgroundChecks;
+import '../../features/chat/reply_notify.dart'
+    show handBackgroundSession, setBackgroundChecks;
 import '../api/chat_socket.dart';
 import '../api/openwebui_client.dart';
+import '../platform_caps.dart';
 import '../secure_storage.dart';
+import 'token_keeper.dart';
 
 /// Server URL plus token (JWT from sign-in, or an `sk-` API key), and the
 /// browser cookies from an SSO sign-in when a login gate sits in front.
 class Session {
   const Session({
     required this.serverUrl,
-    required this.token,
+    required this._token,
     this.cookie,
     this.user,
+    this.keeper,
   });
   final String serverUrl;
-  final String token;
+  final String _token;
   final String? cookie;
   final Map<String, dynamic>? user;
 
+  /// Renews the short-lived token of an Open WebUI 0.14.2 session.
+  final TokenKeeper? keeper;
+
+  /// The current access token (or API key).
+  String get token => keeper?.token ?? _token;
+
   String get userName => user?['name'] as String? ?? '';
 
-  OpenWebUiClient client() =>
-      OpenWebUiClient(baseUrl: serverUrl, token: token, cookie: cookie);
+  OpenWebUiClient client() => OpenWebUiClient(
+    baseUrl: serverUrl,
+    token: _token,
+    cookie: cookie,
+    keeper: keeper,
+  );
+
+  Session withUser(Map<String, dynamic>? user) => Session(
+    serverUrl: serverUrl,
+    token: _token,
+    cookie: cookie,
+    user: user,
+    keeper: keeper,
+  );
 }
 
 const _storage = appSecureStorage;
 const _kUrl = 'server_url';
 const _kToken = 'token';
 const _kCookie = 'cookie';
+
+/// The app's own native session (JSON of [SessionCredentials]).
+const _kSession = 'native_session';
+
+/// The id of the closed-app checks' session, to end it on signing out.
+const _kBackgroundSession = 'background_session_id';
+
+/// How the app's sessions are named in the person's list of sign-ins.
+const appSessionName = 'OpenAide';
+const backgroundSessionName = 'OpenAide notifications';
 
 /// True once this phone has signed in to a server before (the address is
 /// kept after signing out).
@@ -58,22 +90,23 @@ class SessionNotifier extends AsyncNotifier<Session?> {
     final url = await _storage.read(key: _kUrl);
     final token = await _storage.read(key: _kToken);
     if (url == null || token == null) return null;
+    final cookie = await _storage.read(key: _kCookie);
+    final creds = SessionCredentials.decode(
+      await _storage.read(key: _kSession),
+    );
     final saved = Session(
       serverUrl: url,
       token: token,
-      cookie: await _storage.read(key: _kCookie),
+      cookie: cookie,
+      keeper: creds == null ? null : _keeper(url, creds, cookie),
     );
     try {
-      return Session(
-        serverUrl: saved.serverUrl,
-        token: saved.token,
-        cookie: saved.cookie,
-        user: await saved.client().me(),
-      );
+      return saved.withUser(await saved.client().me());
     } on ApiException catch (e) {
       // Token rejected, or a login gate's session expired (it redirects).
       if (e.statusCode == 401 || e.statusCode == 403 || e.redirectTo != null) {
-        await _storage.delete(key: _kToken);
+        saved.keeper?.dispose();
+        await _forget();
         return null;
       }
       // Server error: keep the session so the UI can still load.
@@ -82,6 +115,28 @@ class SessionNotifier extends AsyncNotifier<Session?> {
       // Server unreachable: same.
       return saved;
     }
+  }
+
+  /// A keeper that saves every renewal and signs out when the server ends
+  /// the session.
+  TokenKeeper _keeper(String url, SessionCredentials creds, String? cookie) =>
+      TokenKeeper(
+        baseUrl: url,
+        credentials: creds,
+        cookie: cookie,
+        onChange: (c) async {
+          await _storage.write(key: _kSession, value: c.encode());
+          await _storage.write(key: _kToken, value: c.token);
+        },
+        onEnded: () async {
+          await _forget();
+          if (state.value?.serverUrl == url) state = const AsyncData(null);
+        },
+      );
+
+  Future<void> _forget() async {
+    await _storage.delete(key: _kToken);
+    await _storage.delete(key: _kSession);
   }
 
   Future<void> signInWithPassword(String url, String email, String password) =>
@@ -163,12 +218,7 @@ class SessionNotifier extends AsyncNotifier<Session?> {
     final s = state.value;
     if (s == null) return;
     state = await AsyncValue.guard(
-      () async => Session(
-        serverUrl: s.serverUrl,
-        token: s.token,
-        cookie: s.cookie,
-        user: await s.client().me(),
-      ),
+      () async => s.withUser(await s.client().me()),
     );
   }
 
@@ -183,16 +233,17 @@ class SessionNotifier extends AsyncNotifier<Session?> {
   Future<void> signInWithBrowser(
     String baseUrl,
     String token,
-    String? cookie,
-  ) async {
+    String? cookie, {
+    SessionCredentials? session,
+  }) async {
     state = const AsyncLoading();
     state = await AsyncValue.guard(() async {
       final client = OpenWebUiClient(
         baseUrl: baseUrl,
-        token: token,
+        token: session?.token ?? token,
         cookie: cookie,
       );
-      return _save(client, await client.me());
+      return _save(client, await client.me(), session: session);
     });
   }
 
@@ -212,8 +263,35 @@ class SessionNotifier extends AsyncNotifier<Session?> {
 
   Future<Session> _save(
     OpenWebUiClient client,
-    Map<String, dynamic> user,
-  ) async {
+    Map<String, dynamic> user, {
+    SessionCredentials? session,
+  }) async {
+    state.value?.keeper?.dispose();
+    var creds = session;
+    // Open WebUI 0.14.2 sign-ins last 15 minutes: ask for a native session
+    // that can be renewed, while the sign-in is still fresh.
+    if (creds == null && client.needsNativeSession) {
+      creds = await client.startNativeSession(appSessionName);
+    }
+    if (creds != null) {
+      final signInSid = jwtClaims(client.token ?? '')['sid'] as String?;
+      // The closed-app checks get their own (Android only).
+      if (PlatformCaps.android) {
+        final bg = await client.startNativeSession(backgroundSessionName);
+        if (bg != null) {
+          await handBackgroundSession(client.baseUrl, bg.encode());
+          await _storage.write(key: _kBackgroundSession, value: bg.sessionId);
+        }
+      }
+      client.keeper = _keeper(client.baseUrl, creds, client.cookie);
+      // The short sign-in itself is no longer needed.
+      if (signInSid != null && signInSid != creds.sessionId) {
+        await client.endNativeSession(signInSid);
+      }
+      await _storage.write(key: _kSession, value: creds.encode());
+    } else {
+      await _storage.delete(key: _kSession);
+    }
     await _storage.write(key: _kUrl, value: client.baseUrl);
     await _storage.write(key: _kToken, value: client.token);
     if (client.cookie == null) {
@@ -226,14 +304,27 @@ class SessionNotifier extends AsyncNotifier<Session?> {
       token: client.token!,
       cookie: client.cookie,
       user: user,
+      keeper: client.keeper,
     );
   }
 
   Future<void> signOut() async {
+    final s = state.value;
+    // End the app's sessions on the server too (Open WebUI 0.14.2).
+    if (s?.keeper != null) {
+      final client = s!.client();
+      await client.endNativeSession(
+        await _storage.read(key: _kBackgroundSession),
+      );
+      await client.endNativeSession(s.keeper!.credentials.sessionId);
+      s.keeper!.dispose();
+    }
     await clearBrowserCookies();
     // No more closed-app checks with the old sign-in.
     await setBackgroundChecks(false);
-    await _storage.delete(key: _kToken);
+    await handBackgroundSession(null, null);
+    await _storage.delete(key: _kBackgroundSession);
+    await _forget();
     await _storage.delete(key: _kCookie);
     // Your saved copies go with you.
     await OpenWebUiClient.offline?.clear();
@@ -259,7 +350,8 @@ final chatSocketProvider = Provider<ChatSocket>((ref) {
   final socket = ChatSocket(
     baseUrl: session.serverUrl,
     token: session.token,
-    cookie: session.cookie,
+    tokenOf: session.keeper == null ? null : () => session.token,
+    cookie: gateCookies(session.cookie),
   );
   ref.onDispose(socket.dispose);
   return socket;

@@ -35,9 +35,16 @@ class WorkspaceModel {
   ];
 }
 
+/// Abilities that only Open WebUI 0.14.1 and later know.
+const owui0141Capabilities = {'audio_input', 'video_input'};
+
 /// The abilities the web lets a model have, with what they mean.
 const modelCapabilities = <String, String>{
   'vision': 'Can look at images',
+  // Open WebUI 0.14.1: audio and video files go to the model as they are
+  // (no transcript) when every chosen model takes them.
+  'audio_input': 'Can listen to audio',
+  'video_input': 'Can watch video',
   'file_upload': 'Accepts files',
   'web_search': 'Can search the web',
   'image_generation': 'Can make images',

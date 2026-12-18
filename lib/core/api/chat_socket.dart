@@ -8,8 +8,15 @@ import 'package:socket_io_client/socket_io_client.dart' as io;
 /// title) and pushes its progress here as `events`, the same feed the web UI
 /// listens to.
 class ChatSocket {
-  ChatSocket({required String baseUrl, required String token, String? cookie})
-    : _token = token {
+  /// [tokenOf] gives the current token when it changes over time (Open
+  /// WebUI 0.14.2 renews it every 15 minutes); it's read on every
+  /// (re)connect.
+  ChatSocket({
+    required String baseUrl,
+    required String token,
+    String Function()? tokenOf,
+    String? cookie,
+  }) : _tokenOf = tokenOf ?? (() => token) {
     final uri = Uri.parse(baseUrl);
     _socket = io.io(
       uri.origin,
@@ -26,10 +33,14 @@ class ChatSocket {
           .enableReconnection()
           .build(),
     );
+    // Each new try signs in with the current token.
+    _socket.io.on('reconnect_attempt', (_) {
+      _socket.auth = {'token': _token};
+    });
     _socket
       ..onConnect((_) {
         _socket.emit('user-join', {
-          'auth': {'token': token},
+          'auth': {'token': _token},
         });
         joinChannels();
         for (final id in _notes) {
@@ -151,7 +162,8 @@ class ChatSocket {
   /// The terminals you can use changed (0.13.4: one was created, shared,
   /// started or stopped, or a Tether computer came or went).
   Stream<void> get terminalsChanged => _terminals.stream;
-  final String _token;
+  final String Function() _tokenOf;
+  String get _token => _tokenOf();
   final _events = StreamController<Map<String, dynamic>>.broadcast();
   final _channelEvents = StreamController<Map<String, dynamic>>.broadcast();
   final _waiting = <Completer<String?>>[];

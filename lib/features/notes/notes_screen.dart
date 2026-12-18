@@ -24,6 +24,7 @@ import '../studio/studio_export.dart' show pdfTheme, toPdf;
 import '../workspace/access_editor.dart' show editAccess;
 import '../../core/api/server_version.dart';
 import 'note_tags.dart';
+import 'note_links_history.dart';
 import 'notes_api.dart';
 import '../../core/widgets/markdown_style.dart';
 import '../../core/widgets/search_field.dart';
@@ -629,6 +630,31 @@ class _NoteEditorScreenState extends ConsumerState<NoteEditorScreen> {
 
   Future<void> _menu(String v) async {
     switch (v) {
+      case 'backlinks':
+        await showModalBottomSheet<void>(
+          context: context,
+          showDragHandle: true,
+          builder: (_) => NoteBacklinks(
+            api: widget.api,
+            id: widget.id,
+            pageId: _paged ? _pageId : null,
+          ),
+        );
+      case 'versions':
+        if (_dirty) await _save();
+        if (!mounted) return;
+        final restored = await Navigator.push<bool>(
+          context,
+          MaterialPageRoute(
+            builder: (_) => NoteVersions(
+              api: widget.api,
+              id: widget.id,
+              pageId: _paged ? _pageId : 'main',
+              writable: true,
+            ),
+          ),
+        );
+        if (restored == true) await _load();
       case 'access':
         await editAccess(
           context,
@@ -1182,6 +1208,23 @@ class _NoteEditorScreenState extends ConsumerState<NoteEditorScreen> {
                     child: ListTile(
                       leading: Icon(Icons.drive_file_move_outlined),
                       title: T('Move to folder'),
+                    ),
+                  ),
+                ],
+                // Open WebUI 0.14.1: links between notes, page history.
+                if (isOwui0141(ref.read(serverConfigProvider).value)) ...[
+                  const PopupMenuItem(
+                    value: 'backlinks',
+                    child: ListTile(
+                      leading: Icon(Icons.call_received),
+                      title: T('Links to this page'),
+                    ),
+                  ),
+                  const PopupMenuItem(
+                    value: 'versions',
+                    child: ListTile(
+                      leading: Icon(Icons.history),
+                      title: T('Version history'),
                     ),
                   ),
                 ],

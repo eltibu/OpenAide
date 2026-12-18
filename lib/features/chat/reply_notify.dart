@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import 'read_aloud.dart' show speakable;
+import '../../core/auth/token_keeper.dart' show gateCookies;
 
 const _channel = MethodChannel('nexus/notify');
 
@@ -119,8 +120,22 @@ Future<void> setBackgroundChecks(
       'enabled': on,
       'baseUrl': baseUrl,
       'token': token,
-      'cookie': cookie,
+      'cookie': gateCookies(cookie),
       'instant': ?instant,
+    });
+  } on MissingPluginException {
+    // Not on a phone.
+  }
+}
+
+/// Gives the closed-app checks a sign-in session of their own (Open WebUI
+/// 0.14.2 sessions renew with a token that works once, so the app and the
+/// checks can't share one); null drops it, on signing out.
+Future<void> handBackgroundSession(String? baseUrl, String? session) async {
+  try {
+    await _channel.invokeMethod('backgroundSession', {
+      'baseUrl': baseUrl,
+      'session': session,
     });
   } on MissingPluginException {
     // Not on a phone.

@@ -1050,10 +1050,14 @@ class _ModelEditorState extends ConsumerState<ModelEditor> {
                   ),
                 ),
                 for (final c in modelCapabilities.entries)
-                  if (c.key != 'video_generation' ||
-                      (ref.watch(serverConfigProvider).value?['features']
-                              as Map?)?['enable_video_generation'] ==
-                          true) ...[
+                  if ((c.key != 'video_generation' ||
+                          (ref.watch(serverConfigProvider).value?['features']
+                                  as Map?)?['enable_video_generation'] ==
+                              true) &&
+                      (!owui0141Capabilities.contains(c.key) ||
+                          isOwui0141(
+                            ref.watch(serverConfigProvider).value,
+                          ))) ...[
                     SwitchListTile(
                       title: Text(c.value),
                       value: _caps[c.key] == true,

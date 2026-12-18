@@ -124,3 +124,16 @@ List<String> runIdsOf(Object? res) {
       if (res[key] is String) res[key] as String,
   ];
 }
+
+/// Open WebUI 0.14.1 and later: artifacts, canvases and sidebar pins in the
+/// Library, linked notes with history, one folder list with shared folders.
+bool isOwui0141(Map<String, dynamic>? config) =>
+    serverAtLeast('${config?['version'] ?? ''}', 0, 14, 1);
+
+/// Open WebUI 0.14.2 and later: sign-ins last 15 minutes and are kept with
+/// a native session's refresh token; a browser sign-in no longer leaves a
+/// token in the web page, so the app signs in through an approved login
+/// request (`/api/v1/auths/sessions/requests`).
+bool isOwui0142(Map<String, dynamic>? config) =>
+    serverAtLeast('${config?['version'] ?? ''}', 0, 14, 2) &&
+    (config?['features'] as Map?)?['auth_sessions'] != false;
