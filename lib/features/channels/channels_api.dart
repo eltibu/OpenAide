@@ -223,6 +223,7 @@ class ChannelWebhook {
     required this.id,
     required this.name,
     required this.token,
+    this.userId,
     this.lastUsed,
     this.created,
   });
@@ -231,6 +232,7 @@ class ChannelWebhook {
     id: '${j['id']}',
     name: '${j['name'] ?? ''}',
     token: '${j['token'] ?? ''}',
+    userId: j['user_id'] is String ? j['user_id'] as String : null,
     lastUsed: j['last_used_at'] is num
         ? fromServerTime(j['last_used_at'] as num)
         : null,
@@ -242,18 +244,43 @@ class ChannelWebhook {
   final String id;
   final String name;
   final String token;
+
+  /// Who made it. Since Open WebUI 0.14.3 a webhook only posts while this
+  /// person can still manage the channel (or is an admin).
+  final String? userId;
   final DateTime? lastUsed;
   final DateTime? created;
+
+  static const _months = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', //
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+
+  static String _day(DateTime d) =>
+      '${d.day} ${_months[d.month - 1]} ${d.year}';
 
   /// "Created on 28 Oct 2026", as the web lists it.
   String? get createdLabel {
     final c = created;
-    if (c == null) return null;
-    const months = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', //
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-    ];
-    return 'Created on ${c.day} ${months[c.month - 1]} ${c.year}';
+    return c == null ? null : 'Created on ${_day(c)}';
+  }
+
+  /// "Last used 18 Dec 2026", or "Never used" once the server has a date
+  /// of creation to compare with.
+  String? get lastUsedLabel {
+    final u = lastUsed;
+    if (u != null) return 'Last used ${_day(u)}';
+    return created == null ? null : 'Never used';
+  }
+
+  /// "Made by Dana", when the creator is among [members].
+  String? madeByLabel(Iterable<ChannelMember> members) {
+    final id = userId;
+    if (id == null) return null;
+    for (final m in members) {
+      if (m.id == id && m.name.isNotEmpty) return 'Made by ${m.name}';
+    }
+    return null;
   }
 
   /// The full address to post to, as the web UI shows it.

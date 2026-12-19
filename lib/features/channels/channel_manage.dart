@@ -490,6 +490,11 @@ class _ChannelWebhooksScreenState extends State<ChannelWebhooksScreen> {
     widget.channel.id,
   );
 
+  /// To name who made each webhook; empty when the list can't be read.
+  late final Future<List<ChannelMember>> _members = widget.api
+      .members(widget.channel.id)
+      .catchError((_) => <ChannelMember>[]);
+
   String get _base => widget.api.client.baseUrl;
 
   void _reload() =>
@@ -553,8 +558,8 @@ class _ChannelWebhooksScreenState extends State<ChannelWebhooksScreen> {
         icon: const Icon(Icons.add),
         label: const T('New webhook'),
       ),
-      body: FutureBuilder<List<ChannelWebhook>>(
-        future: _hooks,
+      body: FutureBuilder<List<Object>>(
+        future: Future.wait<Object>([_hooks, _members]),
         builder: (context, snap) {
           if (snap.hasError) {
             return Center(
@@ -564,7 +569,8 @@ class _ChannelWebhooksScreenState extends State<ChannelWebhooksScreen> {
           if (!snap.hasData) {
             return const Center(child: CircularProgressIndicator());
           }
-          final list = snap.data!;
+          final list = snap.data![0] as List<ChannelWebhook>;
+          final members = snap.data![1] as List<ChannelMember>;
           return ListView(
             padding: const EdgeInsets.only(bottom: 88),
             children: [
@@ -572,7 +578,9 @@ class _ChannelWebhooksScreenState extends State<ChannelWebhooksScreen> {
                 padding: const EdgeInsets.all(16),
                 child: Text(
                   'Other services post into #${widget.channel.name} by '
-                  'sending {"content": "…"} to a webhook\'s address.',
+                  'sending {"content": "…"} to a webhook\'s address. '
+                  'A webhook only works while the person who made it can '
+                  'still manage this channel.',
                   style: TextStyle(color: muted),
                 ),
               ),
@@ -581,8 +589,15 @@ class _ChannelWebhooksScreenState extends State<ChannelWebhooksScreen> {
                   leading: const Icon(Icons.webhook_outlined),
                   title: Text(h.name),
                   subtitle: Text(
-                    [?h.createdLabel, h.url(_base)].join('\n'),
-                    maxLines: 2,
+                    [
+                      [
+                        ?h.madeByLabel(members),
+                        ?h.createdLabel,
+                        ?h.lastUsedLabel,
+                      ].join(' · '),
+                      h.url(_base),
+                    ].where((l) => l.isNotEmpty).join('\n'),
+                    maxLines: 3,
                     overflow: TextOverflow.ellipsis,
                   ),
                   onTap: () async {
